@@ -25,6 +25,11 @@ import {
   type FileControlMessage,
   type FileTransferCancelReason,
 } from '../transfer/fileTransfer';
+import {
+  createMediaStreamReceiver,
+  isStreamingSupported,
+  type MediaStreamReceiver,
+} from '../transfer/mediaStream';
 
 export interface CurrentLocalFile {
   videoId: string;
@@ -51,6 +56,17 @@ export interface UseFileTransferOptions {
   hasLocalFile: (videoId: string) => boolean;
   channel: TransportFileChannel | null;
   onFileReceived: (videoId: string, file: File, meta: LocalMediaMeta) => void;
+  /**
+   * Guest: progressive playback is possible. The MediaSource object URL is
+   * owned (and revoked) by the receiver in this hook; App must not revoke it.
+   */
+  onStreamingReady?: (
+    videoId: string,
+    url: string,
+    meta: LocalMediaMeta
+  ) => void;
+  /** Guest: streaming stopped (MSE failure or cancellation). */
+  onStreamingEnded?: (videoId: string) => void;
   /** Test hook; production uses a mobile-aware cap. */
   maxBytes?: number;
 }
@@ -86,6 +102,9 @@ interface IncomingTransfer {
   chunks: ArrayBuffer[];
   receivedBytes: number;
   cancelled: boolean;
+  /** Present only while MSE progressive playback is active. */
+  streaming: MediaStreamReceiver | null;
+  streamingReady: boolean;
 }
 
 interface PartialTransfer {
@@ -150,6 +169,8 @@ export function useFileTransfer(
   const offeringRef = useRef<Set<string>>(new Set());
   const statusRef = useRef<FileTransferStatus>({ phase: 'idle' });
   const progressAtRef = useRef(0);
+  /** Receivers that exist outside the current incoming entry (e.g. finishing). */
+  const streamingReceiversRef = useRef<Set<MediaStreamReceiver>>(new Set());
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -158,6 +179,26 @@ export function useFileTransfer(
     statusRef.current = next;
     setStatus(next);
   }, []);
+
+  /**
+   * Abort a receiver and forget it. The receiver owns the MediaSource object
+   * URL, so no caller revokes it separately.
+   */
+  const stopStreaming = useCallback(
+    (incoming: IncomingTransfer, notifyApp: boolean) => {
+      const receiver = incoming.streaming;
+      if (!receiver) return;
+      incoming.streaming = null;
+      streamingReceiversRef.current.delete(receiver);
+      receiver.abort();
+      const wasReady = incoming.streamingReady;
+      incoming.streamingReady = false;
+      if (notifyApp && wasReady) {
+        optsRef.current.onStreamingEnded?.(incoming.videoId);
+      }
+    },
+    []
+  );
 
   const peersKey = peers.join(',');
 
@@ -180,6 +221,7 @@ export function useFileTransfer(
       const incoming = incomingRef.current;
       if (!incoming) return;
       incoming.cancelled = true;
+      stopStreaming(incoming, true);
       if (notifyHost) {
         sendControl(incoming.peerId, {
           type: 'FILE_CANCEL',
@@ -196,7 +238,7 @@ export function useFileTransfer(
         reason,
       });
     },
-    [sendControl, setStatusSafe]
+    [sendControl, setStatusSafe, stopStreaming]
   );
 
   const cancelOutgoing = useCallback(
@@ -419,6 +461,8 @@ export function useFileTransfer(
               partial.totalBytes === data.totalBytes;
             const chunks = canResume ? partial!.chunks : [];
             const receivedBytes = canResume ? partial!.receivedBytes : 0;
+            const prior = incomingRef.current;
+            if (prior) stopStreaming(prior, true);
             const incoming: IncomingTransfer = {
               peerId,
               transferId: data.transferId,
@@ -429,8 +473,71 @@ export function useFileTransfer(
               chunks,
               receivedBytes,
               cancelled: false,
+              streaming: null,
+              streamingReady: false,
             };
+            // Resume starts at a non-zero offset and may not begin at a media
+            // boundary, so only a fresh transfer uses progressive playback.
+            const canStream =
+              (!canResume || receivedBytes === 0) &&
+              isStreamingSupported(data.meta.mimeType);
             incomingRef.current = incoming;
+            if (canStream) {
+              let receiver: MediaStreamReceiver | null = null;
+              receiver = createMediaStreamReceiver({
+                mimeType: data.meta.mimeType,
+                onReady: (url) => {
+                  // Ignore a late sourceopen after cancel/replacement.
+                  if (
+                    incomingRef.current !== incoming ||
+                    incoming.cancelled ||
+                    !incoming.streaming
+                  ) {
+                    return;
+                  }
+                  incoming.streamingReady = true;
+                  optsRef.current.onStreamingReady?.(
+                    incoming.videoId,
+                    url,
+                    incoming.meta
+                  );
+                  setStatusSafe({
+                    phase: 'streaming',
+                    videoId: incoming.videoId,
+                    meta: incoming.meta,
+                    receivedBytes: incoming.receivedBytes,
+                    totalBytes: incoming.totalBytes,
+                  });
+                },
+                onError: () => {
+                  // The receiver has already aborted + revoked its URL.
+                  if (receiver) streamingReceiversRef.current.delete(receiver);
+                  incoming.streaming = null;
+                  const wasReady = incoming.streamingReady;
+                  incoming.streamingReady = false;
+                  if (wasReady) {
+                    optsRef.current.onStreamingEnded?.(incoming.videoId);
+                  }
+                  if (
+                    incomingRef.current === incoming &&
+                    statusRef.current.phase === 'streaming' &&
+                    statusRef.current.videoId === incoming.videoId
+                  ) {
+                    setStatusSafe({
+                      phase: 'transferring',
+                      videoId: incoming.videoId,
+                      meta: incoming.meta,
+                      receivedBytes: incoming.receivedBytes,
+                      totalBytes: incoming.totalBytes,
+                    });
+                  }
+                },
+              });
+              if (receiver) {
+                incoming.streaming = receiver;
+                streamingReceiversRef.current.add(receiver);
+              }
+            }
             partialRef.current = null;
             progressAtRef.current = 0;
             setStatusSafe(
@@ -465,6 +572,7 @@ export function useFileTransfer(
             const incoming = incomingRef.current;
             if (!incoming || incoming.transferId !== data.transferId) break;
             incoming.cancelled = true;
+            stopStreaming(incoming, true);
             incomingRef.current = null;
             partialRef.current = null;
             setStatusSafe({
@@ -492,6 +600,7 @@ export function useFileTransfer(
                 done.receivedBytes !== done.totalBytes ||
                 done.chunks.length === 0
               ) {
+                stopStreaming(done, true);
                 sendControl(peerId, {
                   type: 'FILE_CANCEL',
                   transferId: done.transferId,
@@ -506,6 +615,15 @@ export function useFileTransfer(
                   fallbackToManual: false,
                 });
                 return;
+              }
+              // Drain the append queue before signalling EOS, then verify the
+              // fully assembled Blob exactly as the non-streaming path does.
+              if (done.streaming) {
+                try {
+                  await done.streaming.finish();
+                } catch {
+                  // The receiver's error path already fell back to Blob.
+                }
               }
               const blob = new Blob(done.chunks, {
                 type: done.meta.mimeType || 'application/octet-stream',
@@ -538,6 +656,7 @@ export function useFileTransfer(
                 }
               }
               if (!integrityOk || !durationOk) {
+                stopStreaming(done, true);
                 sendControl(peerId, {
                   type: 'FILE_CANCEL',
                   transferId: done.transferId,
@@ -553,10 +672,25 @@ export function useFileTransfer(
                 });
                 return;
               }
+              // Switch the player to the verified Blob URL first; the
+              // MediaSource URL is released on the next task so the element
+              // has a chance to load the replacement source.
+              const receiver = done.streaming;
+              done.streaming = null;
               currentOpts.onFileReceived(done.videoId, file, {
                 ...done.meta,
                 integrity: done.integrity,
               });
+              if (receiver) {
+                if (done.streamingReady) {
+                  optsRef.current.onStreamingEnded?.(done.videoId);
+                }
+                done.streamingReady = false;
+                setTimeout(() => {
+                  streamingReceiversRef.current.delete(receiver);
+                  receiver.abort();
+                }, 0);
+              }
               setStatusSafe({
                 phase: 'ready',
                 videoId: done.videoId,
@@ -585,6 +719,7 @@ export function useFileTransfer(
         // already appended) is harmless.
         if (frame.offset < incoming.receivedBytes) return;
         incoming.cancelled = true;
+        stopStreaming(incoming, true);
         incomingRef.current = null;
         setStatusSafe({
           phase: 'error',
@@ -599,6 +734,16 @@ export function useFileTransfer(
       // Copy: PeerJS may reuse its receive buffer.
       incoming.chunks.push(frame.payload);
       incoming.receivedBytes += frame.payload.byteLength;
+      // MSE copies the bytes on appendBuffer; keeping the chunk for the final
+      // Blob verification doubles the buffered memory by design.
+      if (incoming.streaming) {
+        try {
+          incoming.streaming.append(frame.payload);
+        } catch {
+          // A synchronous append failure is handled by the receiver's error
+          // callback; the transfer itself continues.
+        }
+      }
       const now = Date.now();
       if (
         now - progressAtRef.current > 200 ||
@@ -606,7 +751,7 @@ export function useFileTransfer(
       ) {
         progressAtRef.current = now;
         setStatusSafe({
-          phase: 'transferring',
+          phase: incoming.streamingReady ? 'streaming' : 'transferring',
           videoId: incoming.videoId,
           meta: incoming.meta,
           receivedBytes: incoming.receivedBytes,
@@ -614,7 +759,7 @@ export function useFileTransfer(
         });
       }
     },
-    [offerToPeer, sendControl, setStatusSafe, startSending]
+    [offerToPeer, sendControl, setStatusSafe, startSending, stopStreaming]
   );
 
   // Subscribe to the dedicated channel once; the handler lives in a ref so the
@@ -659,6 +804,7 @@ export function useFileTransfer(
         const incoming = incomingRef.current;
         if (incoming && incoming.peerId === event.peerId) {
           // Keep the chunks so a re-offer can resume from this offset.
+          stopStreaming(incoming, true);
           partialRef.current = {
             videoId: incoming.videoId,
             totalBytes: incoming.totalBytes,
@@ -680,7 +826,7 @@ export function useFileTransfer(
         }
       }
     });
-  }, [channel, enabled, sendControl, setStatusSafe]);
+  }, [channel, enabled, sendControl, setStatusSafe, stopStreaming]);
 
   // Host: start/stop offers when the current local item or participant set
   // changes. A queue change cancels any in-flight distribution immediately.
@@ -760,6 +906,10 @@ export function useFileTransfer(
       for (const peerId of [...outgoingRef.current.keys()]) {
         cancelOutgoing(peerId, 'host-disconnected');
       }
+      for (const receiver of [...streamingReceiversRef.current]) {
+        receiver.abort();
+      }
+      streamingReceiversRef.current.clear();
       incomingRef.current = null;
       partialRef.current = null;
     },
@@ -770,6 +920,13 @@ export function useFileTransfer(
 
   const retry = useCallback(() => {
     if (isHost) return;
+    // A retry always starts from a fresh offer; never keep a stale receiver.
+    const incoming = incomingRef.current;
+    if (incoming) {
+      incoming.cancelled = true;
+      stopStreaming(incoming, true);
+      incomingRef.current = null;
+    }
     const current = statusRef.current;
     if (current.phase === 'idle') return;
     const videoId = current.videoId;
@@ -784,7 +941,7 @@ export function useFileTransfer(
       pendingRequestRef.current = videoId;
       channel.open(peerId);
     }
-  }, [channel, hostPeerId, isHost, sendControl, setStatusSafe]);
+  }, [channel, hostPeerId, isHost, sendControl, setStatusSafe, stopStreaming]);
 
   const cancel = useCallback(() => {
     if (isHost) return;

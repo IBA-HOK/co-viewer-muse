@@ -68,10 +68,13 @@ const VIEW_SWIPE_INTERACTIVE_SELECTOR =
   'button, a, input, textarea, select, [contenteditable]';
 
 interface LocalFileEntry {
-  file: File;
+  /** Null while a MediaSource stream is playing; the bytes live elsewhere. */
+  file: File | null;
   url: string;
   meta: LocalMediaMeta;
   match: LocalMatchResult;
+  /** True when `url` is a MediaSource object URL owned by the transfer hook. */
+  streaming?: boolean;
 }
 
 interface PendingLocalFile {
@@ -425,7 +428,8 @@ export default function App() {
     (videoId: string, file: File, meta: LocalMediaMeta, match: LocalMatchResult) => {
       const registry = localFilesRef.current;
       const previous = registry.get(videoId);
-      if (previous) URL.revokeObjectURL(previous.url);
+      // A streaming URL belongs to the transfer hook and is revoked there.
+      if (previous && !previous.streaming) URL.revokeObjectURL(previous.url);
       registry.set(videoId, {
         file,
         url: URL.createObjectURL(file),
@@ -540,7 +544,7 @@ export default function App() {
     let changed = false;
     for (const [videoId, entry] of Array.from(localFilesRef.current.entries())) {
       if (liveVideoIds.has(videoId)) continue;
-      URL.revokeObjectURL(entry.url);
+      if (!entry.streaming) URL.revokeObjectURL(entry.url);
       localFilesRef.current.delete(videoId);
       changed = true;
     }
@@ -550,7 +554,7 @@ export default function App() {
   useEffect(
     () => () => {
       for (const entry of localFilesRef.current.values()) {
-        URL.revokeObjectURL(entry.url);
+        if (!entry.streaming) URL.revokeObjectURL(entry.url);
       }
       localFilesRef.current.clear();
     },
@@ -608,6 +612,53 @@ export default function App() {
     [bindLocalFile, roomSync.queue]
   );
 
+  /**
+   * Guest: progressive playback can start before the whole file arrives. The
+   * MediaSource URL is owned by useFileTransfer, so App never revokes it.
+   */
+  const handleStreamingReady = useCallback(
+    (videoId: string, url: string, meta: LocalMediaMeta) => {
+      const registry = localFilesRef.current;
+      const previous = registry.get(videoId);
+      if (previous && !previous.streaming) URL.revokeObjectURL(previous.url);
+      const hostItem = roomSync.queue.find(
+        (q) => q.platform === 'local' && q.videoId === videoId
+      );
+      const hostMeta = hostItem?.local ?? meta;
+      registry.set(videoId, {
+        file: null,
+        url,
+        meta,
+        match: matchLocalFile(hostMeta, meta),
+        streaming: true,
+      });
+      setLocalFilesVersion((v) => v + 1);
+      setLocalPending((pending) =>
+        pending && pending.videoId === videoId ? null : pending
+      );
+      setLocalErrors((prev) => {
+        if (!prev[videoId]) return prev;
+        const next = { ...prev };
+        delete next[videoId];
+        return next;
+      });
+      // Fetch the host's current position for the newly playable stream, just
+      // as a locally selected file does.
+      if (!transport.isHost) roomSync.onGuestReady();
+    },
+    [roomSync, transport.isHost]
+  );
+
+  /** Guest: streaming stopped (MSE failure/cancel); keep the Blob fallback. */
+  const handleStreamingEnded = useCallback((videoId: string) => {
+    const registry = localFilesRef.current;
+    const entry = registry.get(videoId);
+    // After verification the entry has already been replaced by the Blob URL.
+    if (!entry?.streaming) return;
+    registry.delete(videoId);
+    setLocalFilesVersion((v) => v + 1);
+  }, []);
+
   const transferPeers = useMemo(
     () =>
       roomSync.participants
@@ -617,7 +668,12 @@ export default function App() {
   );
 
   const currentLocalForTransfer = useMemo<CurrentLocalFile | null>(() => {
-    if (!transport.isHost || !currentLocalItem?.local || !currentLocalEntry) {
+    if (
+      !transport.isHost ||
+      !currentLocalItem?.local ||
+      !currentLocalEntry ||
+      !currentLocalEntry.file
+    ) {
       return null;
     }
     return {
@@ -639,6 +695,8 @@ export default function App() {
     hasLocalFile,
     channel: peerTransport.fileChannel,
     onFileReceived: handleFileReceived,
+    onStreamingReady: handleStreamingReady,
+    onStreamingEnded: handleStreamingEnded,
   });
 
   const currentLocalTooLarge =

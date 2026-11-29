@@ -250,6 +250,8 @@ function transferPhaseLabel(status: FileTransferStatus): string {
       return '受信待ち';
     case 'transferring':
       return '受信中';
+    case 'streaming':
+      return 'STREAMING';
     case 'verifying':
       return '照合中';
     case 'ready':
@@ -272,9 +274,13 @@ function LocalFilePrompt(props: PlayerProps) {
   const autoReceive = !!props.localTransferEnabled && !tooLargeFallback;
   const showProgress =
     autoReceive &&
-    (transfer.phase === 'transferring' || transfer.phase === 'verifying');
+    (transfer.phase === 'transferring' ||
+      transfer.phase === 'streaming' ||
+      transfer.phase === 'verifying');
   const ratio =
-    transfer.phase === 'transferring' || transfer.phase === 'verifying'
+    transfer.phase === 'transferring' ||
+    transfer.phase === 'streaming' ||
+    transfer.phase === 'verifying'
       ? transferRatio(transfer.receivedBytes, transfer.totalBytes)
       : 0;
 
@@ -303,7 +309,9 @@ function LocalFilePrompt(props: PlayerProps) {
         </div>
       )}
 
-      {autoReceive && transfer.phase === 'transferring' && (
+      {autoReceive &&
+        (transfer.phase === 'transferring' ||
+          transfer.phase === 'streaming') && (
         <div className="w-full max-w-md space-y-1" data-testid="local-transfer-progress">
           <div className="h-1 w-full bg-[var(--nothing-surface-raised)]">
             <div
@@ -379,7 +387,9 @@ function LocalFilePrompt(props: PlayerProps) {
         )}
 
       {autoReceive &&
-        (transfer.phase === 'offering' || transfer.phase === 'transferring') &&
+        (transfer.phase === 'offering' ||
+          transfer.phase === 'transferring' ||
+          transfer.phase === 'streaming') &&
         props.onCancelLocalTransfer && (
           <button
             type="button"
@@ -461,6 +471,8 @@ function LocalFileInner(props: PlayerProps) {
   });
 
   const audioOnly = !!props.driveMode && !!props.audioOnly && !!props.isHost;
+  const streamingStatus =
+    props.localTransfer?.phase === 'streaming' ? props.localTransfer : null;
 
   useEffect(() => {
     props.controllerRef.current = local;
@@ -503,6 +515,25 @@ function LocalFileInner(props: PlayerProps) {
             : 'h-full w-full object-contain bg-black'
         }
       />
+
+      {!audioOnly && streamingStatus && (
+        <div
+          className="pointer-events-none absolute bottom-2 left-2 z-20 border border-[var(--nothing-border)] bg-black/80 px-2 py-0.5"
+          data-testid="local-streaming-badge"
+        >
+          <p className="nothing-mono text-[10px] tracking-widest text-[var(--nothing-text-dim)]">
+            STREAMING · {formatBytes(streamingStatus.receivedBytes)} /{' '}
+            {formatBytes(streamingStatus.totalBytes)} ·{' '}
+            {Math.round(
+              transferRatio(
+                streamingStatus.receivedBytes,
+                streamingStatus.totalBytes
+              ) * 100
+            )}
+            %
+          </p>
+        </div>
+      )}
 
       {!audioOnly && warning && (
         <div className="absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)] border border-amber-500/40 bg-black/85 px-2 py-1 backdrop-blur">

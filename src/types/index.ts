@@ -55,6 +55,7 @@ export type FileTransferPhase =
   | 'idle'
   | 'offering'
   | 'transferring'
+  | 'streaming'
   | 'verifying'
   | 'ready'
   | 'error'
@@ -74,6 +75,15 @@ export type FileTransferStatus =
   | ({ phase: 'offering' } & FileTransferBase)
   | ({
       phase: 'transferring';
+      receivedBytes: number;
+      totalBytes: number;
+    } & FileTransferBase)
+  | ({
+      /**
+       * MSE progressive playback has started: the MediaSource URL is already
+       * bound to the player while chunks are still being received.
+       */
+      phase: 'streaming';
       receivedBytes: number;
       totalBytes: number;
     } & FileTransferBase)
