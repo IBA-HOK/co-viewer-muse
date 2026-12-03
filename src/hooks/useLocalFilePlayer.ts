@@ -73,6 +73,9 @@ export function useLocalFilePlayer(
   const suppressTimerRef = useRef<number | null>(null);
 
   const seekingRef = useRef(false);
+  /** Last observed playhead / playing state, kept across a URL swap. */
+  const lastKnownTimeRef = useRef(0);
+  const lastKnownPlayingRef = useRef(false);
   const seekStartedAtRef = useRef(0);
   const lastSeekRecoveryMsRef = useRef(0);
   const seekRecoveryAtRef = useRef(0);
@@ -165,16 +168,23 @@ export function useLocalFilePlayer(
     };
 
     const onPlay = () => {
+      lastKnownPlayingRef.current = true;
       setNeedsGesture(false);
       emit({ kind: 'PLAY', currentTime: el.currentTime || 0 });
       clearSuppression();
     };
 
     const onPause = () => {
+      lastKnownPlayingRef.current = false;
       // `ended` fires after the final pause; do not report a spurious PAUSE.
       if (el.ended) return;
       emit({ kind: 'PAUSE', currentTime: el.currentTime || 0 });
       clearSuppression();
+    };
+
+    const onTimeUpdate = () => {
+      const t = el.currentTime;
+      if (typeof t === 'number' && Number.isFinite(t)) lastKnownTimeRef.current = t;
     };
 
     const onSeeking = () => {
@@ -201,6 +211,7 @@ export function useLocalFilePlayer(
 
     const onEnded = () => {
       seekingRef.current = false;
+      lastKnownPlayingRef.current = false;
       clearSuppression();
       if (optsRef.current.suppressEnd) {
         if (mountedRef.current) setEndedSuppressed(true);
@@ -222,6 +233,7 @@ export function useLocalFilePlayer(
     el.addEventListener('canplay', onCanPlay);
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
+    el.addEventListener('timeupdate', onTimeUpdate);
     el.addEventListener('seeking', onSeeking);
     el.addEventListener('seeked', onSeeked);
     el.addEventListener('ended', onEnded);
@@ -232,6 +244,7 @@ export function useLocalFilePlayer(
       el.removeEventListener('canplay', onCanPlay);
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
+      el.removeEventListener('timeupdate', onTimeUpdate);
       el.removeEventListener('seeking', onSeeking);
       el.removeEventListener('seeked', onSeeked);
       el.removeEventListener('ended', onEnded);
@@ -253,13 +266,30 @@ export function useLocalFilePlayer(
       }
       const key = `${videoId}|${url}`;
       if (loadedKeyRef.current === key) return;
+      const previousKey = loadedKeyRef.current;
+      const previousVideoId = previousKey
+        ? previousKey.slice(0, previousKey.indexOf('|'))
+        : null;
+      // A same-video URL replacement is the #83 preview -> full-quality swap
+      // (or a manual re-bind). Keep the playhead and playing state instead of
+      // restarting the item from 0.
+      const isSameVideoSwap = previousVideoId === videoId;
+      const resumeAt =
+        isSameVideoSwap && el.readyState >= 1
+          ? el.currentTime > 0
+            ? el.currentTime
+            : lastKnownTimeRef.current
+          : null;
+      const resumePlaying =
+        isSameVideoSwap &&
+        ((!el.paused && !el.ended) || lastKnownPlayingRef.current);
       loadedKeyRef.current = key;
       setReady(false);
       setError(null);
       setEndedSuppressed(false);
       setNeedsGesture(false);
-      pendingSeekRef.current = null;
-      pendingPlayRef.current = false;
+      pendingSeekRef.current = resumeAt;
+      pendingPlayRef.current = resumePlaying;
       armSuppression(LOAD_SUPPRESSION_MS);
       try {
         el.src = url;
@@ -333,7 +363,11 @@ export function useLocalFilePlayer(
 
   const getCurrentTime = useCallback(() => {
     const t = mediaRef.current?.currentTime;
-    return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+    if (typeof t === 'number' && Number.isFinite(t)) {
+      lastKnownTimeRef.current = t;
+      return t;
+    }
+    return 0;
   }, []);
 
   const getIsPlaying = useCallback(() => {

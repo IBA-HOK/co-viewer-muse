@@ -21,6 +21,29 @@ export const TRANSFER_BUFFER_HIGH_WATER = 1024 * 1024;
 /** Resume sending once the queued amount falls back below this. */
 export const TRANSFER_BUFFER_LOW_WATER = 256 * 1024;
 
+/**
+ * Background prefetch must never starve the currently playing item's sync
+ * traffic. Its chunks are paced and it uses a lower channel high-water mark;
+ * the sync DataConnection is separate, but CPU/DataChannel contention would
+ * still disturb SYNC_PING / DriftGuard on weak devices.
+ */
+export const PREFETCH_CHUNK_DELAY_MS = 12;
+export const PREFETCH_BUFFER_HIGH_WATER = 128 * 1024;
+
+/** How long the host waits for a preview rendition before starting the full file. */
+export const PREVIEW_GENERATION_TIMEOUT_MS = 15000;
+
+/**
+ * Purpose of an offer on the shared file channel.
+ * - `playback`: the item is / will be the current item (full or preview).
+ * - `prefetch`: a future queue item transferred in the background.
+ * Omitted on legacy senders, which means `playback`.
+ */
+export type FileOfferPurpose = 'playback' | 'prefetch';
+
+/** Which rendition an offer carries. Omitted on legacy senders = `full`. */
+export type FileOfferRendition = 'full' | 'preview';
+
 /** v1 distribution limits (the host never offers a bigger file). */
 export const MAX_TRANSFER_BYTES = 1024 * 1024 * 1024;
 export const MAX_MOBILE_TRANSFER_BYTES = 500 * 1024 * 1024;
@@ -50,6 +73,15 @@ export type FileControlMessage =
       meta: LocalMediaMeta;
       totalBytes: number;
       integrity: LocalMediaIntegrity;
+      /** Omitted (legacy) = playback. */
+      purpose?: FileOfferPurpose;
+      /** Omitted (legacy) = full. */
+      rendition?: FileOfferRendition;
+      /**
+       * Full offer only: a preview rendition is offered alongside this one, so
+       * the receiver must not replace the preview with a second MSE stream.
+       */
+      previewFirst?: boolean;
     }
   | { type: 'FILE_ACCEPT'; transferId: number; offset: number }
   | {
@@ -149,7 +181,15 @@ export function isFileControlMessage(
         isLocalMediaMeta(value.meta) &&
         Number.isSafeInteger(value.totalBytes) &&
         (value.totalBytes as number) > 0 &&
-        isLocalMediaIntegrity(value.integrity)
+        isLocalMediaIntegrity(value.integrity) &&
+        (value.purpose === undefined ||
+          value.purpose === 'playback' ||
+          value.purpose === 'prefetch') &&
+        (value.rendition === undefined ||
+          value.rendition === 'full' ||
+          value.rendition === 'preview') &&
+        (value.previewFirst === undefined ||
+          typeof value.previewFirst === 'boolean')
       );
     case 'FILE_ACCEPT':
       return (
@@ -174,6 +214,19 @@ export function isFileControlMessage(
     default:
       return false;
   }
+}
+
+/**
+ * Sender priority for a transfer job. Preview bytes go first (they unlock
+ * playback), the current full file second, and background prefetch last so it
+ * can never delay the item the room is watching.
+ */
+export function transferPriority(
+  purpose: FileOfferPurpose,
+  rendition: FileOfferRendition
+): number {
+  if (rendition === 'preview') return 2;
+  return purpose === 'prefetch' ? 0 : 1;
 }
 
 /** Transfer progress as a 0..1 ratio (0 when the total is unknown). */

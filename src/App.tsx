@@ -276,6 +276,7 @@ export default function App() {
     // host must not re-publish them. PeerJS (star, including the MQTT fallback)
     // still needs the host relay.
     relayGuestCommands: (transport.topology ?? 'star') === 'star',
+    hostPeerId: transport.roomId,
     // While the tab is hidden (or a background PAUSE is being suppressed), the
     // player may be paused locally by the browser. Do not publish that as the
     // room state: guests must keep playing until the host's resume succeeds.
@@ -588,6 +589,26 @@ export default function App() {
     ? localFileState.files.get(currentLocalItem.videoId)
     : undefined;
 
+  /**
+   * The next local-file item after the current pointer. The host starts
+   * distributing it in the background (#82) so it is already verified on
+   * guests by the time it becomes current.
+   */
+  const nextLocalItem = useMemo(() => {
+    if (roomSync.queue.length === 0) return null;
+    const currentIndex = roomSync.currentId
+      ? roomSync.queue.findIndex((q) => q.id === roomSync.currentId)
+      : -1;
+    for (let i = currentIndex + 1; i < roomSync.queue.length; i += 1) {
+      if (roomSync.queue[i].platform === 'local') return roomSync.queue[i];
+    }
+    return null;
+  }, [roomSync.queue, roomSync.currentId]);
+
+  const nextLocalEntry = nextLocalItem
+    ? localFileState.files.get(nextLocalItem.videoId)
+    : undefined;
+
   const currentLocalPending =
     currentLocalItem && localPending?.videoId === currentLocalItem.videoId
       ? localPending
@@ -596,10 +617,12 @@ export default function App() {
   /** v1 file distribution is PeerJS-only; MQTT keeps the manual select flow. */
   const fileTransferEnabled = transportKind === 'peerjs';
 
-  const hasLocalFile = useCallback(
-    (videoId: string) => localFilesRef.current.has(videoId),
-    []
-  );
+  const hasLocalFile = useCallback((videoId: string) => {
+    // A streaming preview / MSE entry has `file: null`: it is not yet the
+    // verified full-quality copy, so the full transfer must still be accepted.
+    const entry = localFilesRef.current.get(videoId);
+    return !!entry && entry.file !== null;
+  }, []);
 
   const handleFileReceived = useCallback(
     (videoId: string, file: File, meta: LocalMediaMeta) => {
@@ -625,11 +648,24 @@ export default function App() {
         (q) => q.platform === 'local' && q.videoId === videoId
       );
       const hostMeta = hostItem?.local ?? meta;
+      // A 240p preview rendition legitimately has a different byte size from
+      // the host's full file; do not surface a misleading size-mismatch warning
+      // while it is only the first stage (#83). The full Blob replaces this
+      // entry and is verified against the real metadata.
+      const sameSize = hostMeta.sizeBytes === meta.sizeBytes;
       registry.set(videoId, {
         file: null,
         url,
         meta,
-        match: matchLocalFile(hostMeta, meta),
+        match: sameSize
+          ? matchLocalFile(hostMeta, meta)
+          : {
+              status: 'exact',
+              canBind: true,
+              requiresConfirmation: false,
+              suppressEnd: false,
+              message: null,
+            },
         streaming: true,
       });
       setLocalFilesVersion((v) => v + 1);
@@ -683,6 +719,21 @@ export default function App() {
     };
   }, [transport.isHost, currentLocalItem, currentLocalEntry]);
 
+  const prefetchLocalForTransfer = useMemo<CurrentLocalFile | null>(() => {
+    if (
+      !transport.isHost ||
+      !nextLocalItem?.local ||
+      !nextLocalEntry?.file
+    ) {
+      return null;
+    }
+    return {
+      videoId: nextLocalItem.videoId,
+      file: nextLocalEntry.file,
+      meta: nextLocalItem.local,
+    };
+  }, [transport.isHost, nextLocalItem, nextLocalEntry]);
+
   const fileTransfer = useFileTransfer({
     enabled: fileTransferEnabled,
     isHost: transport.isHost,
@@ -690,7 +741,9 @@ export default function App() {
     hostPeerId: transport.roomId,
     peers: transferPeers,
     currentLocal: currentLocalForTransfer,
+    prefetchLocal: prefetchLocalForTransfer,
     activeVideoId: currentLocalItem?.videoId ?? null,
+    prefetchVideoId: nextLocalItem?.videoId ?? null,
     connectionAlive: transport.connected,
     hasLocalFile,
     channel: peerTransport.fileChannel,

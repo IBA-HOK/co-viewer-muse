@@ -15,6 +15,9 @@ import {
   LOCAL_DURATION_TOLERANCE_SEC,
 } from '../localFile';
 import {
+  PREFETCH_BUFFER_HIGH_WATER,
+  PREFETCH_CHUNK_DELAY_MS,
+  PREVIEW_GENERATION_TIMEOUT_MS,
   TRANSFER_BUFFER_HIGH_WATER,
   TRANSFER_CHUNK_SIZE,
   createTransferId,
@@ -22,7 +25,10 @@ import {
   encodeChunkFrame,
   getMaxTransferBytes,
   isFileControlMessage,
+  transferPriority,
   type FileControlMessage,
+  type FileOfferPurpose,
+  type FileOfferRendition,
   type FileTransferCancelReason,
 } from '../transfer/fileTransfer';
 import {
@@ -30,6 +36,10 @@ import {
   isStreamingSupported,
   type MediaStreamReceiver,
 } from '../transfer/mediaStream';
+import {
+  generatePreviewRendition,
+  type PreviewRendition,
+} from '../transfer/preview';
 
 export interface CurrentLocalFile {
   videoId: string;
@@ -48,8 +58,12 @@ export interface UseFileTransferOptions {
   peers: string[];
   /** Host: the local item currently in the queue. */
   currentLocal: CurrentLocalFile | null;
+  /** Host: the next local item, prefetched in the background (#82). */
+  prefetchLocal?: CurrentLocalFile | null;
   /** Guest: videoId of the local item the host is currently playing. */
   activeVideoId: string | null;
+  /** Guest: videoId of the next local item to receive in the background. */
+  prefetchVideoId?: string | null;
   /** Guest: false once the host connection is known to be down. */
   connectionAlive?: boolean;
   /** Guest: does this device already have a verified copy bound? */
@@ -67,12 +81,26 @@ export interface UseFileTransferOptions {
   ) => void;
   /** Guest: streaming stopped (MSE failure or cancellation). */
   onStreamingEnded?: (videoId: string) => void;
+  /** Test hook / alternate rendition generator (#83). */
+  createPreview?: (
+    file: File,
+    meta: LocalMediaMeta
+  ) => Promise<PreviewRendition | null>;
+  /** Test hook: override the preview generation safety net. */
+  previewTimeoutMs?: number;
+  /** Test hook: override background prefetch pacing. */
+  prefetchChunkDelayMs?: number;
   /** Test hook; production uses a mobile-aware cap. */
   maxBytes?: number;
 }
 
 export interface UseFileTransferResult {
+  /** Status of the currently playing item's full transfer (unchanged UI API). */
   status: FileTransferStatus;
+  /** Status of the low-resolution preview transfer (no-op when unsupported). */
+  previewStatus: FileTransferStatus;
+  /** Status of the background prefetch transfer. */
+  prefetchStatus: FileTransferStatus;
   /** Ask the host to re-offer the current item (verification failure / error). */
   retry: () => void;
   /** Cancel the current offer/transfer. */
@@ -80,12 +108,16 @@ export interface UseFileTransferResult {
 }
 
 interface OutgoingTransfer {
+  key: string;
   peerId: string;
   transferId: number;
   videoId: string;
   file: File;
   meta: LocalMediaMeta;
   integrity: LocalMediaIntegrity;
+  purpose: FileOfferPurpose;
+  rendition: FileOfferRendition;
+  previewFirst: boolean;
   offset: number;
   offered: boolean;
   cancelled: boolean;
@@ -93,6 +125,7 @@ interface OutgoingTransfer {
 }
 
 interface IncomingTransfer {
+  key: string;
   peerId: string;
   transferId: number;
   videoId: string;
@@ -102,6 +135,11 @@ interface IncomingTransfer {
   chunks: ArrayBuffer[];
   receivedBytes: number;
   cancelled: boolean;
+  purpose: FileOfferPurpose;
+  rendition: FileOfferRendition;
+  previewFirst: boolean;
+  /** FILE_END was received; only verification is still running. */
+  finished: boolean;
   /** Present only while MSE progressive playback is active. */
   streaming: MediaStreamReceiver | null;
   streamingReady: boolean;
@@ -114,8 +152,32 @@ interface PartialTransfer {
   receivedBytes: number;
 }
 
+interface KeptPreview {
+  receiver: MediaStreamReceiver;
+  ready: boolean;
+}
+
 const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+  ms <= 0
+    ? Promise.resolve()
+    : new Promise((resolve) => setTimeout(resolve, ms));
+
+function transferKey(
+  purpose: FileOfferPurpose,
+  rendition: FileOfferRendition,
+  peerId: string,
+  videoId: string
+): string {
+  return `${purpose}:${rendition}:${peerId}:${videoId}`;
+}
+
+function partialKey(
+  purpose: FileOfferPurpose,
+  rendition: FileOfferRendition,
+  videoId: string
+): string {
+  return `${purpose}:${rendition}:${videoId}`;
+}
 
 function statusFromOffer(
   videoId: string,
@@ -142,6 +204,11 @@ function statusFromOffer(
  * chunks use a dedicated labelled DataConnection exposed by
  * `transport.fileChannel`. Guests can only receive; the manual local-select
  * flow remains available when this hook is disabled (MQTT / overlarge file).
+ *
+ * Three transfer purposes share the same connection and protocol:
+ * - `playback` + `full`: the current item (#80/#81).
+ * - `playback` + `preview`: the 240p rendition sent first (#83).
+ * - `prefetch` + `full`: the next queue item, paced in the background (#82).
  */
 export function useFileTransfer(
   opts: UseFileTransferOptions
@@ -153,24 +220,41 @@ export function useFileTransfer(
     hostPeerId,
     peers,
     currentLocal,
+    prefetchLocal = null,
     activeVideoId,
+    prefetchVideoId = null,
     connectionAlive = true,
     channel,
     maxBytes,
   } = opts;
 
   const [status, setStatus] = useState<FileTransferStatus>({ phase: 'idle' });
+  const [previewStatus, setPreviewStatus] = useState<FileTransferStatus>({
+    phase: 'idle',
+  });
+  const [prefetchStatus, setPrefetchStatus] = useState<FileTransferStatus>({
+    phase: 'idle',
+  });
 
   const outgoingRef = useRef<Map<string, OutgoingTransfer>>(new Map());
-  const incomingRef = useRef<IncomingTransfer | null>(null);
-  const partialRef = useRef<PartialTransfer | null>(null);
+  const incomingRef = useRef<Map<number, IncomingTransfer>>(new Map());
+  const partialsRef = useRef<Map<string, PartialTransfer>>(new Map());
+  /** Completed preview receivers whose URL is still used for playback. */
+  const keptPreviewRef = useRef<Map<string, KeptPreview>>(new Map());
   const lastPeerRef = useRef<string | null>(null);
   const pendingRequestRef = useRef<string | null>(null);
   const offeringRef = useRef<Set<string>>(new Set());
   const statusRef = useRef<FileTransferStatus>({ phase: 'idle' });
-  const progressAtRef = useRef(0);
+  const previewStatusRef = useRef<FileTransferStatus>({ phase: 'idle' });
+  const prefetchStatusRef = useRef<FileTransferStatus>({ phase: 'idle' });
+  const progressAtRef = useRef<Map<number, number>>(new Map());
   /** Receivers that exist outside the current incoming entry (e.g. finishing). */
   const streamingReceiversRef = useRef<Set<MediaStreamReceiver>>(new Set());
+  const previewCacheRef = useRef<{
+    videoId: string;
+    file: File;
+    promise: Promise<PreviewRendition | null>;
+  } | null>(null);
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -178,6 +262,18 @@ export function useFileTransfer(
   const setStatusSafe = useCallback((next: FileTransferStatus) => {
     statusRef.current = next;
     setStatus(next);
+  }, []);
+  const setPreviewStatusSafe = useCallback((next: FileTransferStatus) => {
+    previewStatusRef.current = next;
+    setPreviewStatus(next);
+  }, []);
+  const setPrefetchStatusSafe = useCallback((next: FileTransferStatus) => {
+    prefetchStatusRef.current = next;
+    setPrefetchStatus(next);
+  }, []);
+
+  const removeReceiver = useCallback((receiver: MediaStreamReceiver) => {
+    streamingReceiversRef.current.delete(receiver);
   }, []);
 
   /**
@@ -189,7 +285,7 @@ export function useFileTransfer(
       const receiver = incoming.streaming;
       if (!receiver) return;
       incoming.streaming = null;
-      streamingReceiversRef.current.delete(receiver);
+      removeReceiver(receiver);
       receiver.abort();
       const wasReady = incoming.streamingReady;
       incoming.streamingReady = false;
@@ -197,7 +293,22 @@ export function useFileTransfer(
         optsRef.current.onStreamingEnded?.(incoming.videoId);
       }
     },
-    []
+    [removeReceiver]
+  );
+
+  const stopKeptPreview = useCallback(
+    (videoId: string, notifyApp: boolean) => {
+      const kept = keptPreviewRef.current.get(videoId);
+      if (!kept) return;
+      keptPreviewRef.current.delete(videoId);
+      removeReceiver(kept.receiver);
+      const wasReady = kept.ready;
+      kept.receiver.abort();
+      if (notifyApp && wasReady) {
+        optsRef.current.onStreamingEnded?.(videoId);
+      }
+    },
+    [removeReceiver]
   );
 
   const peersKey = peers.join(',');
@@ -217,10 +328,14 @@ export function useFileTransfer(
   );
 
   const cancelIncoming = useCallback(
-    (reason: FileTransferCancelReason, notifyHost: boolean) => {
-      const incoming = incomingRef.current;
-      if (!incoming) return;
+    (
+      incoming: IncomingTransfer,
+      reason: FileTransferCancelReason,
+      notifyHost: boolean
+    ) => {
+      if (incoming.cancelled) return;
       incoming.cancelled = true;
+      incomingRef.current.delete(incoming.transferId);
       stopStreaming(incoming, true);
       if (notifyHost) {
         sendControl(incoming.peerId, {
@@ -229,8 +344,37 @@ export function useFileTransfer(
           reason,
         });
       }
-      incomingRef.current = null;
-      partialRef.current = null;
+      if (incoming.purpose === 'prefetch') {
+        // A prefetch that becomes current while still in flight can resume as
+        // a playback transfer instead of restarting from zero.
+        if (reason === 'queue-changed' && incoming.chunks.length > 0) {
+          partialsRef.current.set(
+            partialKey('playback', 'full', incoming.videoId),
+            {
+              videoId: incoming.videoId,
+              totalBytes: incoming.totalBytes,
+              chunks: incoming.chunks,
+              receivedBytes: incoming.receivedBytes,
+            }
+          );
+        }
+        setPrefetchStatusSafe({
+          phase: 'cancelled',
+          videoId: incoming.videoId,
+          meta: incoming.meta,
+          reason,
+        });
+        return;
+      }
+      if (incoming.rendition === 'preview') {
+        setPreviewStatusSafe({
+          phase: 'cancelled',
+          videoId: incoming.videoId,
+          meta: incoming.meta,
+          reason,
+        });
+        return;
+      }
       setStatusSafe({
         phase: 'cancelled',
         videoId: incoming.videoId,
@@ -238,31 +382,52 @@ export function useFileTransfer(
         reason,
       });
     },
-    [sendControl, setStatusSafe, stopStreaming]
+    [sendControl, setPrefetchStatusSafe, setPreviewStatusSafe, setStatusSafe, stopStreaming]
   );
 
-  const cancelOutgoing = useCallback(
-    (peerId: string, reason: FileTransferCancelReason) => {
-      const entry = outgoingRef.current.get(peerId);
-      if (!entry) return;
+  const cancelOutgoingEntry = useCallback(
+    (entry: OutgoingTransfer, reason: FileTransferCancelReason) => {
+      if (entry.cancelled) return;
       entry.cancelled = true;
-      outgoingRef.current.delete(peerId);
-      if (channel) {
-        channel.send(peerId, {
+      outgoingRef.current.delete(entry.key);
+      const ch = optsRef.current.channel;
+      if (ch) {
+        ch.send(entry.peerId, {
           type: 'FILE_CANCEL',
           transferId: entry.transferId,
           reason,
         });
       }
     },
-    [channel]
+    []
   );
+
+  /** True while a higher-priority transfer to the same peer still has bytes. */
+  const hasHigherPrioritySender = useCallback((entry: OutgoingTransfer) => {
+    const priority = transferPriority(entry.purpose, entry.rendition);
+    for (const other of outgoingRef.current.values()) {
+      if (other === entry || other.cancelled) continue;
+      if (other.peerId !== entry.peerId || !other.sending) continue;
+      if (other.offset >= other.file.size) continue;
+      if (transferPriority(other.purpose, other.rendition) > priority) {
+        return true;
+      }
+    }
+    return false;
+  }, []);
 
   const startSending = useCallback(
     async (entry: OutgoingTransfer) => {
       const ch = optsRef.current.channel;
-      if (!ch || entry.sending) return;
+      if (!ch || entry.sending || entry.cancelled) return;
       entry.sending = true;
+      const isPrefetch = entry.purpose === 'prefetch';
+      const delayMs = isPrefetch
+        ? (optsRef.current.prefetchChunkDelayMs ?? PREFETCH_CHUNK_DELAY_MS)
+        : 0;
+      const highWater = isPrefetch
+        ? PREFETCH_BUFFER_HIGH_WATER
+        : TRANSFER_BUFFER_HIGH_WATER;
       let failures = 0;
       try {
         while (!entry.cancelled && entry.offset < entry.file.size) {
@@ -270,14 +435,24 @@ export function useFileTransfer(
             entry.cancelled = true;
             break;
           }
-          const end = Math.min(entry.offset + TRANSFER_CHUNK_SIZE, entry.file.size);
-          const payload = await entry.file.slice(entry.offset, end).arrayBuffer();
+          // Preview unlocks playback; the current full file comes next; a
+          // background prefetch always yields to either of them.
+          while (
+            !entry.cancelled &&
+            hasHigherPrioritySender(entry)
+          ) {
+            await sleep(20);
+          }
           if (entry.cancelled) break;
-          const frame = encodeChunkFrame(
-            entry.transferId,
-            entry.offset,
-            payload
+          const end = Math.min(
+            entry.offset + TRANSFER_CHUNK_SIZE,
+            entry.file.size
           );
+          const payload = await entry.file
+            .slice(entry.offset, end)
+            .arrayBuffer();
+          if (entry.cancelled) break;
+          const frame = encodeChunkFrame(entry.transferId, entry.offset, payload);
           if (!ch.send(entry.peerId, frame)) {
             failures += 1;
             if (failures > 80) {
@@ -294,10 +469,11 @@ export function useFileTransfer(
           // browser's buffer is back under the low-water mark.
           while (
             !entry.cancelled &&
-            ch.bufferedAmount(entry.peerId) >= TRANSFER_BUFFER_HIGH_WATER
+            ch.bufferedAmount(entry.peerId) >= highWater
           ) {
             await sleep(20);
           }
+          if (isPrefetch) await sleep(delayMs);
         }
         if (!entry.cancelled && entry.offset >= entry.file.size) {
           ch.send(entry.peerId, {
@@ -309,11 +485,20 @@ export function useFileTransfer(
         entry.sending = false;
       }
     },
-    []
+    [hasHigherPrioritySender]
   );
 
   const offerToPeer = useCallback(
-    async (peerId: string, local: CurrentLocalFile, force = false) => {
+    async (
+      peerId: string,
+      local: CurrentLocalFile,
+      offer: {
+        purpose: FileOfferPurpose;
+        rendition: FileOfferRendition;
+        previewFirst?: boolean;
+        force?: boolean;
+      }
+    ) => {
       const currentOpts = optsRef.current;
       if (!currentOpts.enabled || !currentOpts.isHost || !currentOpts.channel) {
         return;
@@ -326,12 +511,18 @@ export function useFileTransfer(
       ) {
         return;
       }
-      const existing = outgoingRef.current.get(peerId);
-      if (existing && !force) {
-        if (existing.videoId === local.videoId && !existing.cancelled) return;
-        cancelOutgoing(peerId, 'queue-changed');
+      const key = transferKey(
+        offer.purpose,
+        offer.rendition,
+        peerId,
+        local.videoId
+      );
+      const existing = outgoingRef.current.get(key);
+      if (existing && !offer.force) {
+        if (!existing.cancelled && existing.file === local.file) return;
       }
-      const guardKey = `${peerId}:${local.videoId}`;
+      if (existing) cancelOutgoingEntry(existing, 'queue-changed');
+      const guardKey = `${key}:${local.file.size}`;
       if (offeringRef.current.has(guardKey)) return;
       offeringRef.current.add(guardKey);
       try {
@@ -347,18 +538,22 @@ export function useFileTransfer(
         }
         const meta: LocalMediaMeta = { ...local.meta, integrity };
         const entry: OutgoingTransfer = {
+          key,
           peerId,
           transferId: createTransferId(),
           videoId: local.videoId,
           file: local.file,
           meta,
           integrity,
+          purpose: offer.purpose,
+          rendition: offer.rendition,
+          previewFirst: offer.previewFirst === true,
           offset: 0,
           offered: false,
           cancelled: false,
           sending: false,
         };
-        outgoingRef.current.set(peerId, entry);
+        outgoingRef.current.set(key, entry);
         const message: FileControlMessage = {
           type: 'FILE_OFFER',
           transferId: entry.transferId,
@@ -366,6 +561,9 @@ export function useFileTransfer(
           meta,
           totalBytes: local.file.size,
           integrity,
+          purpose: entry.purpose,
+          rendition: entry.rendition,
+          previewFirst: entry.previewFirst,
         };
         const ch = currentOpts.channel;
         entry.offered = ch.send(peerId, message);
@@ -374,7 +572,35 @@ export function useFileTransfer(
         offeringRef.current.delete(guardKey);
       }
     },
-    [cancelOutgoing]
+    [cancelOutgoingEntry]
+  );
+
+  const getPreviewFor = useCallback(
+    (local: CurrentLocalFile): Promise<PreviewRendition | null> => {
+      const cached = previewCacheRef.current;
+      if (
+        cached &&
+        cached.videoId === local.videoId &&
+        cached.file === local.file
+      ) {
+        return cached.promise;
+      }
+      const generator =
+        optsRef.current.createPreview ??
+        ((file: File, meta: LocalMediaMeta) =>
+          generatePreviewRendition(file, meta, {
+            timeoutMs:
+              optsRef.current.previewTimeoutMs ?? PREVIEW_GENERATION_TIMEOUT_MS,
+          }));
+      const promise = generator(local.file, local.meta).catch(() => null);
+      previewCacheRef.current = {
+        videoId: local.videoId,
+        file: local.file,
+        promise,
+      };
+      return promise;
+    },
+    []
   );
 
   const handleIncomingData = useCallback(
@@ -385,24 +611,70 @@ export function useFileTransfer(
         if (currentOpts.isHost) {
           switch (data.type) {
             case 'FILE_ACCEPT': {
-              const entry = outgoingRef.current.get(peerId);
-              if (!entry || entry.transferId !== data.transferId) break;
+              const entry = Array.from(outgoingRef.current.values()).find(
+                (candidate) =>
+                  candidate.transferId === data.transferId &&
+                  candidate.peerId === peerId
+              );
+              if (!entry || entry.cancelled) break;
               if (data.offset > entry.file.size) break;
               entry.offset = data.offset;
               void startSending(entry);
               break;
             }
             case 'FILE_CANCEL': {
-              const entry = outgoingRef.current.get(peerId);
-              if (!entry || entry.transferId !== data.transferId) break;
+              const entry = Array.from(outgoingRef.current.values()).find(
+                (candidate) => candidate.transferId === data.transferId
+              );
+              if (!entry || entry.peerId !== peerId) break;
               entry.cancelled = true;
-              outgoingRef.current.delete(peerId);
+              outgoingRef.current.delete(entry.key);
               break;
             }
             case 'FILE_REQUEST': {
               const local = currentOpts.currentLocal;
               if (!local || local.videoId !== data.videoId) break;
-              void offerToPeer(peerId, local, true);
+              const preview = previewCacheRef.current;
+              void (async () => {
+                if (preview && preview.videoId === local.videoId) {
+                  const rendition = await preview.promise;
+                  if (!rendition) {
+                    await offerToPeer(peerId, local, {
+                      purpose: 'playback',
+                      rendition: 'full',
+                      previewFirst: false,
+                      force: true,
+                    });
+                    return;
+                  }
+                  await offerToPeer(
+                    peerId,
+                    {
+                      videoId: local.videoId,
+                      file: rendition.file,
+                      meta: rendition.meta,
+                    },
+                    {
+                      purpose: 'playback',
+                      rendition: 'preview',
+                      force: true,
+                    }
+                  );
+                  await offerToPeer(peerId, local, {
+                    purpose: 'playback',
+                    rendition: 'full',
+                    previewFirst: true,
+                    force: true,
+                  });
+                  return;
+                }
+                await offerToPeer(peerId, local, {
+                  purpose: 'playback',
+                  rendition: 'full',
+                  previewFirst: false,
+                  force: true,
+                });
+              })();
               break;
             }
             default:
@@ -416,6 +688,31 @@ export function useFileTransfer(
           case 'FILE_OFFER': {
             if (!currentOpts.enabled) return;
             lastPeerRef.current = peerId;
+            const purpose: FileOfferPurpose = data.purpose ?? 'playback';
+            const rendition: FileOfferRendition = data.rendition ?? 'full';
+            const previewFirst = data.previewFirst === true;
+            const isPrefetch = purpose === 'prefetch';
+            const isPreview = rendition === 'preview';
+
+            if (isPrefetch) {
+              if (currentOpts.prefetchVideoId !== data.videoId) {
+                sendControl(peerId, {
+                  type: 'FILE_CANCEL',
+                  transferId: data.transferId,
+                  reason: 'queue-changed',
+                });
+                return;
+              }
+            } else if (currentOpts.activeVideoId !== data.videoId) {
+              // A stale playback offer from a previous queue item.
+              sendControl(peerId, {
+                type: 'FILE_CANCEL',
+                transferId: data.transferId,
+                reason: 'queue-changed',
+              });
+              return;
+            }
+
             if (
               data.meta.sizeBytes !== data.totalBytes ||
               data.totalBytes <= 0
@@ -434,6 +731,12 @@ export function useFileTransfer(
                 transferId: data.transferId,
                 reason: 'too-large',
               });
+              if (isPrefetch) {
+                // Prefetch is optional: never turn a future item into an
+                // error banner before it is even current.
+                setPrefetchStatusSafe({ phase: 'idle' });
+                return;
+              }
               setStatusSafe({
                 phase: 'error',
                 videoId: data.videoId,
@@ -451,19 +754,47 @@ export function useFileTransfer(
                 transferId: data.transferId,
                 reason: 'already-have',
               });
-              setStatusSafe({ phase: 'idle' });
+              if (isPrefetch) {
+                setPrefetchStatusSafe({ phase: 'idle' });
+              } else if (data.videoId === currentOpts.activeVideoId) {
+                // This client already has the verified full copy bound; keep
+                // the ready state instead of flashing back to idle.
+                setStatusSafe({
+                  phase: 'ready',
+                  videoId: data.videoId,
+                  meta: { ...data.meta, integrity: data.integrity },
+                  receivedBytes: data.totalBytes,
+                  totalBytes: data.totalBytes,
+                });
+              } else {
+                setStatusSafe({ phase: 'idle' });
+              }
               return;
             }
-            const partial = partialRef.current;
+
+            if (isPreview) {
+              // A retried / re-offered preview supersedes a URL already bound
+              // from the previous preview transfer.
+              stopKeptPreview(data.videoId, true);
+            }
+            const key = partialKey(purpose, rendition, data.videoId);
+            const partial = partialsRef.current.get(key);
             const canResume =
               !!partial &&
               partial.videoId === data.videoId &&
               partial.totalBytes === data.totalBytes;
             const chunks = canResume ? partial!.chunks : [];
             const receivedBytes = canResume ? partial!.receivedBytes : 0;
-            const prior = incomingRef.current;
-            if (prior) stopStreaming(prior, true);
+
+            // Replace any earlier transfer of the same rendition/purpose.
+            for (const prior of [...incomingRef.current.values()]) {
+              if (prior.key === key) {
+                cancelIncoming(prior, 'queue-changed', true);
+              }
+            }
+
             const incoming: IncomingTransfer = {
+              key,
               peerId,
               transferId: data.transferId,
               videoId: data.videoId,
@@ -473,15 +804,20 @@ export function useFileTransfer(
               chunks,
               receivedBytes,
               cancelled: false,
+              purpose,
+              rendition,
+              previewFirst,
+              finished: false,
               streaming: null,
               streamingReady: false,
             };
-            // Resume starts at a non-zero offset and may not begin at a media
-            // boundary, so only a fresh transfer uses progressive playback.
+            const isPreviewPlaying = keptPreviewRef.current.has(data.videoId);
             const canStream =
+              !isPrefetch &&
               (!canResume || receivedBytes === 0) &&
-              isStreamingSupported(data.meta.mimeType);
-            incomingRef.current = incoming;
+              isStreamingSupported(data.meta.mimeType) &&
+              (isPreview || (!previewFirst && !isPreviewPlaying));
+            incomingRef.current.set(data.transferId, incoming);
             if (canStream) {
               let receiver: MediaStreamReceiver | null = null;
               receiver = createMediaStreamReceiver({
@@ -489,7 +825,7 @@ export function useFileTransfer(
                 onReady: (url) => {
                   // Ignore a late sourceopen after cancel/replacement.
                   if (
-                    incomingRef.current !== incoming ||
+                    incomingRef.current.get(data.transferId) !== incoming ||
                     incoming.cancelled ||
                     !incoming.streaming
                   ) {
@@ -501,13 +837,23 @@ export function useFileTransfer(
                     url,
                     incoming.meta
                   );
-                  setStatusSafe({
-                    phase: 'streaming',
-                    videoId: incoming.videoId,
-                    meta: incoming.meta,
-                    receivedBytes: incoming.receivedBytes,
-                    totalBytes: incoming.totalBytes,
-                  });
+                  if (isPreview) {
+                    setPreviewStatusSafe({
+                      phase: 'streaming',
+                      videoId: incoming.videoId,
+                      meta: incoming.meta,
+                      receivedBytes: incoming.receivedBytes,
+                      totalBytes: incoming.totalBytes,
+                    });
+                  } else {
+                    setStatusSafe({
+                      phase: 'streaming',
+                      videoId: incoming.videoId,
+                      meta: incoming.meta,
+                      receivedBytes: incoming.receivedBytes,
+                      totalBytes: incoming.totalBytes,
+                    });
+                  }
                 },
                 onError: () => {
                   // The receiver has already aborted + revoked its URL.
@@ -519,9 +865,10 @@ export function useFileTransfer(
                     optsRef.current.onStreamingEnded?.(incoming.videoId);
                   }
                   if (
-                    incomingRef.current === incoming &&
+                    incomingRef.current.get(data.transferId) === incoming &&
                     statusRef.current.phase === 'streaming' &&
-                    statusRef.current.videoId === incoming.videoId
+                    statusRef.current.videoId === incoming.videoId &&
+                    !isPreview
                   ) {
                     setStatusSafe({
                       phase: 'transferring',
@@ -538,82 +885,92 @@ export function useFileTransfer(
                 streamingReceiversRef.current.add(receiver);
               }
             }
-            partialRef.current = null;
-            progressAtRef.current = 0;
-            setStatusSafe(
+            partialsRef.current.delete(key);
+            const progress =
               canResume && receivedBytes > 0
-                ? {
+                ? ({
                     phase: 'transferring',
                     videoId: data.videoId,
                     meta: data.meta,
                     receivedBytes,
                     totalBytes: data.totalBytes,
-                  }
-                : { phase: 'offering', videoId: data.videoId, meta: data.meta }
-            );
+                  } satisfies FileTransferStatus)
+                : ({
+                    phase: 'offering',
+                    videoId: data.videoId,
+                    meta: data.meta,
+                  } satisfies FileTransferStatus);
+            if (isPrefetch) setPrefetchStatusSafe(progress);
+            else if (isPreview) setPreviewStatusSafe(progress);
+            else setStatusSafe(progress);
             sendControl(peerId, {
               type: 'FILE_ACCEPT',
               transferId: data.transferId,
               offset: receivedBytes,
             });
             if (canResume) {
-              setStatusSafe(
-                statusFromOffer(
-                  data.videoId,
-                  data.meta,
-                  'transferring',
-                  receivedBytes
-                )
+              const transferred = statusFromOffer(
+                data.videoId,
+                data.meta,
+                'transferring',
+                receivedBytes
               );
+              if (isPrefetch) setPrefetchStatusSafe(transferred);
+              else if (isPreview) setPreviewStatusSafe(transferred);
+              else setStatusSafe(transferred);
             }
             break;
           }
           case 'FILE_CANCEL': {
-            const incoming = incomingRef.current;
-            if (!incoming || incoming.transferId !== data.transferId) break;
-            incoming.cancelled = true;
-            stopStreaming(incoming, true);
-            incomingRef.current = null;
-            partialRef.current = null;
-            setStatusSafe({
-              phase: 'cancelled',
-              videoId: incoming.videoId,
-              meta: incoming.meta,
-              reason: data.reason,
-            });
+            const incoming = incomingRef.current.get(data.transferId);
+            if (!incoming || incoming.peerId !== peerId) break;
+            cancelIncoming(incoming, data.reason, false);
             break;
           }
           case 'FILE_END': {
-            const incoming = incomingRef.current;
-            if (!incoming || incoming.transferId !== data.transferId) break;
+            const incoming = incomingRef.current.get(data.transferId);
+            if (!incoming || incoming.peerId !== peerId) break;
+            if (incoming.finished) break;
+            // Keep the entry registered until verification finishes so a late
+            // MediaSource `sourceopen` can still hand its URL to the player.
+            incoming.finished = true;
             const done = incoming;
-            incomingRef.current = null;
-            setStatusSafe({
+            const isPrefetch = done.purpose === 'prefetch';
+            const isPreview = done.rendition === 'preview';
+            const verifying: FileTransferStatus = {
               phase: 'verifying',
               videoId: done.videoId,
               meta: done.meta,
               receivedBytes: done.receivedBytes,
               totalBytes: done.totalBytes,
-            });
+            };
+            if (isPrefetch) setPrefetchStatusSafe(verifying);
+            else if (isPreview) setPreviewStatusSafe(verifying);
+            else setStatusSafe(verifying);
+
             void (async () => {
               if (
                 done.receivedBytes !== done.totalBytes ||
                 done.chunks.length === 0
               ) {
+                incomingRef.current.delete(done.transferId);
                 stopStreaming(done, true);
                 sendControl(peerId, {
                   type: 'FILE_CANCEL',
                   transferId: done.transferId,
                   reason: 'verification-failed',
                 });
-                setStatusSafe({
+                const failed: FileTransferStatus = {
                   phase: 'error',
                   videoId: done.videoId,
                   meta: done.meta,
                   message: '受信したファイルのサイズが一致しません。',
                   retryable: true,
                   fallbackToManual: false,
-                });
+                };
+                if (isPrefetch) setPrefetchStatusSafe(failed);
+                else if (isPreview) setPreviewStatusSafe(failed);
+                else setStatusSafe(failed);
                 return;
               }
               // Drain the append queue before signalling EOS, then verify the
@@ -625,6 +982,7 @@ export function useFileTransfer(
                   // The receiver's error path already fell back to Blob.
                 }
               }
+              if (done.cancelled) return;
               const blob = new Blob(done.chunks, {
                 type: done.meta.mimeType || 'application/octet-stream',
               });
@@ -655,29 +1013,61 @@ export function useFileTransfer(
                   // size + sampled-hash match, so keep the transfer.
                 }
               }
+              if (done.cancelled) return;
               if (!integrityOk || !durationOk) {
+                incomingRef.current.delete(done.transferId);
                 stopStreaming(done, true);
                 sendControl(peerId, {
                   type: 'FILE_CANCEL',
                   transferId: done.transferId,
                   reason: 'verification-failed',
                 });
-                setStatusSafe({
+                const failed: FileTransferStatus = {
                   phase: 'error',
                   videoId: done.videoId,
                   meta: done.meta,
                   message: '受信したファイルをホストのファイルと照合できませんでした。',
                   retryable: true,
                   fallbackToManual: false,
+                };
+                if (isPrefetch) setPrefetchStatusSafe(failed);
+                else if (isPreview) setPreviewStatusSafe(failed);
+                else setStatusSafe(failed);
+                return;
+              }
+
+              if (isPreview) {
+                // The preview URL is already playing. Keep its receiver alive
+                // (and its MSE URL owned by this hook) until the full file
+                // replaces it; only report "ready" for the preview stage.
+                const receiver = done.streaming;
+                done.streaming = null;
+                done.streamingReady = false;
+                incomingRef.current.delete(done.transferId);
+                if (receiver) {
+                  keptPreviewRef.current.set(done.videoId, {
+                    receiver,
+                    ready: true,
+                  });
+                }
+                setPreviewStatusSafe({
+                  phase: 'ready',
+                  videoId: done.videoId,
+                  meta: { ...done.meta, integrity: done.integrity },
+                  receivedBytes: done.receivedBytes,
+                  totalBytes: done.totalBytes,
                 });
                 return;
               }
-              // Switch the player to the verified Blob URL first; the
-              // MediaSource URL is released on the next task so the element
-              // has a chance to load the replacement source.
+
+              // Full-quality stage: switch the player to the verified Blob URL
+              // first; any MediaSource URL is released on the next task so the
+              // element has a chance to load the replacement source and keep
+              // its playback position (useLocalFilePlayer restores it).
               const receiver = done.streaming;
               done.streaming = null;
-              currentOpts.onFileReceived(done.videoId, file, {
+              incomingRef.current.delete(done.transferId);
+              optsRef.current.onFileReceived(done.videoId, file, {
                 ...done.meta,
                 integrity: done.integrity,
               });
@@ -687,17 +1077,21 @@ export function useFileTransfer(
                 }
                 done.streamingReady = false;
                 setTimeout(() => {
-                  streamingReceiversRef.current.delete(receiver);
+                  removeReceiver(receiver);
                   receiver.abort();
                 }, 0);
               }
-              setStatusSafe({
+              // A preview URL for this video is superseded by the full Blob.
+              setTimeout(() => stopKeptPreview(done.videoId, true), 0);
+              const ready: FileTransferStatus = {
                 phase: 'ready',
                 videoId: done.videoId,
                 meta: { ...done.meta, integrity: done.integrity },
                 receivedBytes: done.receivedBytes,
                 totalBytes: done.totalBytes,
-              });
+              };
+              if (isPrefetch) setPrefetchStatusSafe(ready);
+              else setStatusSafe(ready);
             })();
             break;
           }
@@ -710,25 +1104,29 @@ export function useFileTransfer(
       // Binary frames are chunks. Only a guest assembling an accepted offer
       // may append them.
       if (currentOpts.isHost) return;
-      const incoming = incomingRef.current;
-      if (!incoming) return;
       const frame = decodeChunkFrame(data);
-      if (!frame || frame.transferId !== incoming.transferId) return;
+      if (!frame) return;
+      const incoming = incomingRef.current.get(frame.transferId);
+      if (!incoming || incoming.peerId !== peerId || incoming.finished) return;
       if (frame.offset !== incoming.receivedBytes) {
         // Reliable+ordered makes a gap a protocol error; a duplicate (offset
         // already appended) is harmless.
         if (frame.offset < incoming.receivedBytes) return;
         incoming.cancelled = true;
+        incomingRef.current.delete(incoming.transferId);
         stopStreaming(incoming, true);
-        incomingRef.current = null;
-        setStatusSafe({
+        const message = '受信データの順序が不正です。';
+        const failed: FileTransferStatus = {
           phase: 'error',
           videoId: incoming.videoId,
           meta: incoming.meta,
-          message: '受信データの順序が不正です。',
+          message,
           retryable: true,
           fallbackToManual: false,
-        });
+        };
+        if (incoming.purpose === 'prefetch') setPrefetchStatusSafe(failed);
+        else if (incoming.rendition === 'preview') setPreviewStatusSafe(failed);
+        else setStatusSafe(failed);
         return;
       }
       // Copy: PeerJS may reuse its receive buffer.
@@ -745,21 +1143,36 @@ export function useFileTransfer(
         }
       }
       const now = Date.now();
+      const lastProgress = progressAtRef.current.get(frame.transferId) ?? 0;
       if (
-        now - progressAtRef.current > 200 ||
+        now - lastProgress > 200 ||
         incoming.receivedBytes >= incoming.totalBytes
       ) {
-        progressAtRef.current = now;
-        setStatusSafe({
+        progressAtRef.current.set(frame.transferId, now);
+        const next: FileTransferStatus = {
           phase: incoming.streamingReady ? 'streaming' : 'transferring',
           videoId: incoming.videoId,
           meta: incoming.meta,
           receivedBytes: incoming.receivedBytes,
           totalBytes: incoming.totalBytes,
-        });
+        };
+        if (incoming.purpose === 'prefetch') setPrefetchStatusSafe(next);
+        else if (incoming.rendition === 'preview') setPreviewStatusSafe(next);
+        else setStatusSafe(next);
       }
     },
-    [offerToPeer, sendControl, setStatusSafe, startSending, stopStreaming]
+    [
+      cancelIncoming,
+      offerToPeer,
+      removeReceiver,
+      sendControl,
+      setPrefetchStatusSafe,
+      setPreviewStatusSafe,
+      setStatusSafe,
+      startSending,
+      stopKeptPreview,
+      stopStreaming,
+    ]
   );
 
   // Subscribe to the dedicated channel once; the handler lives in a ref so the
@@ -776,9 +1189,12 @@ export function useFileTransfer(
       }
       if (event.kind === 'open') {
         if (optsRef.current.isHost) {
-          const entry = outgoingRef.current.get(event.peerId);
           const ch = optsRef.current.channel;
-          if (entry && !entry.offered && ch) {
+          if (!ch) return;
+          for (const entry of outgoingRef.current.values()) {
+            if (entry.peerId !== event.peerId || entry.offered || entry.cancelled) {
+              continue;
+            }
             entry.offered = ch.send(event.peerId, {
               type: 'FILE_OFFER',
               transferId: entry.transferId,
@@ -786,6 +1202,9 @@ export function useFileTransfer(
               meta: entry.meta,
               totalBytes: entry.file.size,
               integrity: entry.integrity,
+              purpose: entry.purpose,
+              rendition: entry.rendition,
+              previewFirst: entry.previewFirst,
             } satisfies FileControlMessage);
           }
         } else {
@@ -801,58 +1220,113 @@ export function useFileTransfer(
         return;
       }
       if (event.kind === 'close') {
-        const incoming = incomingRef.current;
-        if (incoming && incoming.peerId === event.peerId) {
+        for (const incoming of [...incomingRef.current.values()]) {
+          if (incoming.peerId !== event.peerId) continue;
           // Keep the chunks so a re-offer can resume from this offset.
-          stopStreaming(incoming, true);
-          partialRef.current = {
+          partialsRef.current.set(incoming.key, {
             videoId: incoming.videoId,
             totalBytes: incoming.totalBytes,
             chunks: incoming.chunks,
             receivedBytes: incoming.receivedBytes,
-          };
-          incomingRef.current = null;
-          setStatusSafe({
-            phase: 'cancelled',
-            videoId: incoming.videoId,
-            meta: incoming.meta,
-            reason: 'host-disconnected',
           });
+          cancelIncoming(incoming, 'host-disconnected', false);
         }
-        const outgoing = outgoingRef.current.get(event.peerId);
-        if (outgoing) {
-          outgoing.cancelled = true;
-          outgoingRef.current.delete(event.peerId);
+        for (const [videoId, kept] of [...keptPreviewRef.current.entries()]) {
+          keptPreviewRef.current.delete(videoId);
+          removeReceiver(kept.receiver);
+          const wasReady = kept.ready;
+          kept.receiver.abort();
+          if (wasReady) optsRef.current.onStreamingEnded?.(videoId);
+        }
+        for (const entry of [...outgoingRef.current.values()]) {
+          if (entry.peerId !== event.peerId) continue;
+          entry.cancelled = true;
+          outgoingRef.current.delete(entry.key);
         }
       }
     });
-  }, [channel, enabled, sendControl, setStatusSafe, stopStreaming]);
+  }, [channel, enabled, cancelIncoming, removeReceiver, sendControl]);
 
-  // Host: start/stop offers when the current local item or participant set
-  // changes. A queue change cancels any in-flight distribution immediately.
+  // Host: reconcile every desired transfer job. A queue change cancels any
+  // in-flight distribution immediately, including a stale prefetch.
   useEffect(() => {
     if (!enabled || !isHost || !channel) return;
-    const currentVideoId = currentLocal?.videoId ?? null;
-    for (const [peerId, entry] of [...outgoingRef.current.entries()]) {
-      if (!peers.includes(peerId)) {
-        cancelOutgoing(peerId, 'host-disconnected');
-      } else if (entry.videoId !== currentVideoId) {
-        cancelOutgoing(peerId, 'queue-changed');
+    let cancelled = false;
+    const current = optsRef.current.currentLocal;
+    const prefetch = optsRef.current.prefetchLocal ?? null;
+    for (const entry of [...outgoingRef.current.values()]) {
+      const wanted =
+        (entry.purpose === 'playback' &&
+          !!current &&
+          entry.videoId === current.videoId) ||
+        (entry.purpose === 'prefetch' &&
+          !!prefetch &&
+          prefetch.videoId !== current?.videoId &&
+          entry.videoId === prefetch.videoId);
+      if (!wanted) cancelOutgoingEntry(entry, 'queue-changed');
+    }
+
+    // Background prefetch is intentionally offered first and paced.
+    if (prefetch && prefetch.videoId !== current?.videoId) {
+      for (const peerId of peers) {
+        if (peerId === myId) continue;
+        void offerToPeer(peerId, prefetch, {
+          purpose: 'prefetch',
+          rendition: 'full',
+        });
       }
     }
-    if (!currentLocal) return;
-    const limit = maxBytes ?? getMaxTransferBytes();
-    if (
-      !currentLocal.meta.sizeBytes ||
-      currentLocal.meta.sizeBytes > limit ||
-      currentLocal.file.size > limit
-    ) {
-      return;
+
+    if (current) {
+      void (async () => {
+        let preview: PreviewRendition | null = null;
+        try {
+          preview = await getPreviewFor(current);
+        } catch {
+          preview = null;
+        }
+        if (cancelled) return;
+        const latest = optsRef.current.currentLocal;
+        if (!latest || latest.videoId !== current.videoId || latest.file !== current.file) {
+          return;
+        }
+        if (preview) {
+          const previewLocal: CurrentLocalFile = {
+            videoId: current.videoId,
+            file: preview.file,
+            meta: preview.meta,
+          };
+          for (const peerId of peers) {
+            if (peerId === myId) continue;
+            void offerToPeer(peerId, previewLocal, {
+              purpose: 'playback',
+              rendition: 'preview',
+            });
+          }
+          for (const peerId of peers) {
+            if (peerId === myId) continue;
+            void offerToPeer(peerId, current, {
+              purpose: 'playback',
+              rendition: 'full',
+              previewFirst: true,
+            });
+          }
+        } else {
+          for (const peerId of peers) {
+            if (peerId === myId) continue;
+            void offerToPeer(peerId, current, {
+              purpose: 'playback',
+              rendition: 'full',
+              previewFirst: false,
+            });
+          }
+        }
+      })();
     }
-    for (const peerId of peers) {
-      if (peerId === myId) continue;
-      void offerToPeer(peerId, currentLocal);
-    }
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     enabled,
@@ -861,23 +1335,56 @@ export function useFileTransfer(
     currentLocal?.videoId,
     currentLocal?.file,
     currentLocal?.meta,
+    prefetchLocal?.videoId,
+    prefetchLocal?.file,
+    prefetchLocal?.meta,
     peersKey,
     myId,
     maxBytes,
-    cancelOutgoing,
+    cancelOutgoingEntry,
+    getPreviewFor,
     offerToPeer,
   ]);
 
-  // Guest: a queue change cancels the current transfer. A move to a different
-  // local item makes this transfer useless; an empty pointer cancels too.
+  // Guest: a queue/prefetch change cancels the now-useless transfers. A
+  // completed preview URL for a different item is released too.
   useEffect(() => {
     if (isHost) return;
-    const incoming = incomingRef.current;
-    if (!incoming) return;
-    if (activeVideoId !== incoming.videoId) {
-      cancelIncoming('queue-changed', true);
+    for (const incoming of [...incomingRef.current.values()]) {
+      if (incoming.purpose === 'prefetch') {
+        if (prefetchVideoId !== incoming.videoId) {
+          cancelIncoming(incoming, 'queue-changed', true);
+        }
+        continue;
+      }
+      if (activeVideoId !== incoming.videoId) {
+        cancelIncoming(incoming, 'queue-changed', true);
+      }
     }
-  }, [activeVideoId, cancelIncoming, isHost]);
+    for (const videoId of [...keptPreviewRef.current.keys()]) {
+      if (videoId !== activeVideoId) {
+        stopKeptPreview(videoId, true);
+      }
+    }
+  }, [
+    activeVideoId,
+    prefetchVideoId,
+    cancelIncoming,
+    isHost,
+    stopKeptPreview,
+  ]);
+
+  // Guest: the prefetched item promotes to the current item. Its file is
+  // already verified and bound, so reflect that immediately instead of waiting
+  // for another offer/transfer.
+  useEffect(() => {
+    if (isHost || !activeVideoId) return;
+    const prefetched = prefetchStatusRef.current;
+    if (prefetched.phase === 'ready' && prefetched.videoId === activeVideoId) {
+      setStatusSafe(prefetched);
+      setPrefetchStatusSafe({ phase: 'idle' });
+    }
+  }, [activeVideoId, isHost, setPrefetchStatusSafe, setStatusSafe]);
 
   // Guest: the host leaving cancels the receive even if the DataChannel close
   // event is delayed (or never arrives).
@@ -887,33 +1394,44 @@ export function useFileTransfer(
     wasAliveRef.current = connectionAlive;
     if (isHost) return;
     if (wasAlive && !connectionAlive) {
-      cancelIncoming('host-disconnected', false);
+      for (const incoming of [...incomingRef.current.values()]) {
+        cancelIncoming(incoming, 'host-disconnected', false);
+      }
+      for (const videoId of [...keptPreviewRef.current.keys()]) {
+        stopKeptPreview(videoId, true);
+      }
     }
-  }, [connectionAlive, cancelIncoming, isHost]);
+  }, [connectionAlive, cancelIncoming, isHost, stopKeptPreview]);
 
   // Unmount / disable: abandon everything in flight.
   useEffect(() => {
     if (enabled) return;
-    cancelIncoming('host-disconnected', true);
-    for (const peerId of [...outgoingRef.current.keys()]) {
-      cancelOutgoing(peerId, 'host-disconnected');
+    for (const incoming of [...incomingRef.current.values()]) {
+      cancelIncoming(incoming, 'host-disconnected', true);
+    }
+    for (const videoId of [...keptPreviewRef.current.keys()]) {
+      stopKeptPreview(videoId, true);
+    }
+    for (const entry of [...outgoingRef.current.values()]) {
+      cancelOutgoingEntry(entry, 'host-disconnected');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
 
   useEffect(
     () => () => {
-      for (const peerId of [...outgoingRef.current.keys()]) {
-        cancelOutgoing(peerId, 'host-disconnected');
+      for (const entry of [...outgoingRef.current.values()]) {
+        cancelOutgoingEntry(entry, 'host-disconnected');
       }
       for (const receiver of [...streamingReceiversRef.current]) {
         receiver.abort();
       }
       streamingReceiversRef.current.clear();
-      incomingRef.current = null;
-      partialRef.current = null;
+      keptPreviewRef.current.clear();
+      incomingRef.current.clear();
+      partialsRef.current.clear();
     },
-    // Only on unmount; cancelOutgoing is stable.
+    // Only on unmount; cancelOutgoingEntry is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -921,12 +1439,12 @@ export function useFileTransfer(
   const retry = useCallback(() => {
     if (isHost) return;
     // A retry always starts from a fresh offer; never keep a stale receiver.
-    const incoming = incomingRef.current;
-    if (incoming) {
-      incoming.cancelled = true;
-      stopStreaming(incoming, true);
-      incomingRef.current = null;
+    for (const incoming of [...incomingRef.current.values()]) {
+      if (incoming.purpose === 'playback') {
+        cancelIncoming(incoming, 'user', false);
+      }
     }
+    stopKeptPreview(activeVideoId ?? '', false);
     const current = statusRef.current;
     if (current.phase === 'idle') return;
     const videoId = current.videoId;
@@ -941,12 +1459,32 @@ export function useFileTransfer(
       pendingRequestRef.current = videoId;
       channel.open(peerId);
     }
-  }, [channel, hostPeerId, isHost, sendControl, setStatusSafe, stopStreaming]);
+  }, [
+    activeVideoId,
+    cancelIncoming,
+    channel,
+    hostPeerId,
+    isHost,
+    sendControl,
+    setStatusSafe,
+    stopKeptPreview,
+  ]);
 
   const cancel = useCallback(() => {
     if (isHost) return;
-    cancelIncoming('user', true);
-  }, [cancelIncoming, isHost]);
+    for (const incoming of [...incomingRef.current.values()]) {
+      if (incoming.purpose === 'playback') {
+        cancelIncoming(incoming, 'user', true);
+      }
+    }
+    if (activeVideoId) stopKeptPreview(activeVideoId, true);
+  }, [activeVideoId, cancelIncoming, isHost, stopKeptPreview]);
 
-  return { status, retry, cancel };
+  return {
+    status,
+    previewStatus,
+    prefetchStatus,
+    retry,
+    cancel,
+  };
 }

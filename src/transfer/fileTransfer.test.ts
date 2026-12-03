@@ -9,6 +9,7 @@ import {
   encodeChunkFrame,
   getMaxTransferBytes,
   isFileControlMessage,
+  transferPriority,
   transferRatio,
 } from './fileTransfer';
 import type { LocalMediaIntegrity, LocalMediaMeta } from '../types';
@@ -94,6 +95,56 @@ describe('isFileControlMessage', () => {
     ).toBe(true);
   });
 
+  it('accepts prefetch / preview / previewFirst extensions', () => {
+    expect(
+      isFileControlMessage({
+        type: 'FILE_OFFER',
+        transferId: 2,
+        videoId: 'local-abcdefgh',
+        meta: META,
+        totalBytes: META.sizeBytes,
+        integrity: INTEGRITY,
+        purpose: 'prefetch',
+        rendition: 'full',
+        previewFirst: false,
+      })
+    ).toBe(true);
+    expect(
+      isFileControlMessage({
+        type: 'FILE_OFFER',
+        transferId: 2,
+        videoId: 'local-abcdefgh',
+        meta: META,
+        totalBytes: META.sizeBytes,
+        integrity: INTEGRITY,
+        purpose: 'playback',
+        rendition: 'preview',
+      })
+    ).toBe(true);
+    expect(
+      isFileControlMessage({
+        type: 'FILE_OFFER',
+        transferId: 2,
+        videoId: 'local-abcdefgh',
+        meta: META,
+        totalBytes: META.sizeBytes,
+        integrity: INTEGRITY,
+        purpose: 'sideways',
+      })
+    ).toBe(false);
+    expect(
+      isFileControlMessage({
+        type: 'FILE_OFFER',
+        transferId: 2,
+        videoId: 'local-abcdefgh',
+        meta: META,
+        totalBytes: META.sizeBytes,
+        integrity: INTEGRITY,
+        rendition: '4k',
+      })
+    ).toBe(false);
+  });
+
   it('rejects malformed offers (negative size, missing integrity)', () => {
     expect(
       isFileControlMessage({
@@ -134,5 +185,16 @@ describe('transferRatio', () => {
 describe('channel label', () => {
   it('is distinct from the default PeerJS sync label', () => {
     expect(FILE_CHANNEL_LABEL).toBe('co-viewer-file-v1');
+  });
+});
+
+describe('transfer priority', () => {
+  it('sends the preview first, the current full file second, prefetch last', () => {
+    expect(transferPriority('playback', 'preview')).toBeGreaterThan(
+      transferPriority('playback', 'full')
+    );
+    expect(transferPriority('playback', 'full')).toBeGreaterThan(
+      transferPriority('prefetch', 'full')
+    );
   });
 });

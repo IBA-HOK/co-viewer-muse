@@ -39,6 +39,13 @@ export interface UseRoomSyncOptions {
    */
   relayGuestCommands?: boolean;
   /**
+   * Transport-level host peer id (the room id for PeerJS/MQTT). Guest playback
+   * commands are sent to this peer; when omitted the host is discovered from
+   * the participant list (legacy tests/transports), and as a last resort the
+   * command is broadcast as before.
+   */
+  hostPeerId?: string | null;
+  /**
    * Optional gate for host SYNC_PING broadcasts. When it returns false (e.g.
    * the host tab is hidden and the browser paused the player locally), no
    * periodic or immediate ping is sent, so guests keep the room playing state.
@@ -146,6 +153,7 @@ export function normalizeName(s: string): string {
 export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   const { isHost, myId, connected, myName, broadcast, sendTo } = opts;
   const relayGuestCommands = opts.relayGuestCommands ?? true;
+  const hostPeerIdOption = opts.hostPeerId ?? null;
   const shouldEmitSyncPing = opts.shouldEmitSyncPing ?? (() => true);
   // Keep the latest gate in a ref: the callback is often an inline arrow from
   // App, and the timer/callbacks must not be re-created on every render.
@@ -667,6 +675,61 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     );
   }, [isHost, myId]);
 
+  /** The host's peer id, from the transport or the authoritative participant list. */
+  const resolveHostPeerId = useCallback((): string | null => {
+    if (hostPeerIdOption) return hostPeerIdOption;
+    return (
+      participantsRef.current.find((p) => p.isHost && p.peerId !== myId)
+        ?.peerId ?? null
+    );
+  }, [hostPeerIdOption, myId]);
+
+  /**
+   * Guest playback commands go to the host, which applies them and publishes
+   * the authoritative state. When the host id is not known yet (legacy
+   * transport / early join) fall back to the previous broadcast so the room
+   * does not lose the command entirely.
+   */
+  const sendPlaybackCommand = useCallback(
+    (msg: SyncMessage) => {
+      if (isHost) {
+        broadcast(msg);
+        return;
+      }
+      const hostId = resolveHostPeerId();
+      if (hostId && hostId !== myId) sendTo(hostId, msg);
+      else broadcast(msg);
+    },
+    [broadcast, isHost, myId, resolveHostPeerId, sendTo]
+  );
+
+  /**
+   * Host-side permission check (#2 model): only a Controller (or any guest in
+   * drive mode) may change playback. The sender id must also match the actual
+   * transport peer.
+   */
+  const hostAcceptsPlaybackFrom = useCallback(
+    (peerId: string): boolean => {
+      if (driveModeRef.current) return true;
+      const participant = participantsRef.current.find(
+        (p) => p.peerId === peerId
+      );
+      return participant?.role === 'Controller';
+    },
+    []
+  );
+
+  /** Guests only obey playback commands that came from the host authority. */
+  const isFromHostAuthority = useCallback(
+    (fromPeerId: string): boolean => {
+      if (isHost) return false;
+      const hostId = resolveHostPeerId();
+      if (!hostId) return true;
+      return fromPeerId === hostId;
+    },
+    [isHost, resolveHostPeerId]
+  );
+
   const canControlPlaybackNow = useCallback(() => {
     if (isHost) return true;
     if (driveModeRef.current) return true;
@@ -734,6 +797,80 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // malformed message must be dropped before it mutates any room state.
       if (!isValidSyncMessage(msg)) return;
       const senderId = myId ?? '';
+      // Host-authoritative guest operations: a guest never mutates other
+      // guests directly. The host applies the command to its own player,
+      // rejects it when the sender lacks permission, and then broadcasts the
+      // resulting authoritative state to everyone (local and non-local media
+      // alike, since this sync layer is shared).
+      if (
+        isHost &&
+        fromPeerId !== myId &&
+        (msg.type === 'PLAY' || msg.type === 'PAUSE' || msg.type === 'SEEK')
+      ) {
+        if (msg.senderId !== fromPeerId) return;
+        const senderKnown = participantsRef.current.some(
+          (p) => p.peerId === fromPeerId
+        );
+        const roomHasKnownGuests = participantsRef.current.some(
+          (p) => !p.isHost && p.peerId !== myId
+        );
+        if (!senderKnown && roomHasKnownGuests) {
+          // A peer that is not in the known room roster has no permission.
+          return;
+        }
+        if (!senderKnown) {
+          // Backward compatibility for a peer that connected before the host
+          // received its participant entry: keep the legacy relay path (the
+          // command is still applied on the host). Known guests always go
+          // through the permission-checked authoritative path below.
+          applyRemote(() => {
+            const legacyController = controllerRef.current;
+            if (msg.type === 'PLAY') legacyController?.play();
+            else if (msg.type === 'PAUSE') legacyController?.pause();
+            else legacyController?.seekTo(msg.currentTime);
+          });
+          if (relayGuestCommands) broadcast(msg);
+          return;
+        }
+        if (!hostAcceptsPlaybackFrom(fromPeerId)) return;
+        const controller = controllerRef.current;
+        if (msg.type === 'PLAY') {
+          setPlayingState(true);
+          applyRemote(() => controller?.play());
+          broadcast({
+            type: 'PLAY',
+            currentTime: controller?.getCurrentTime() ?? msg.currentTime,
+            senderId,
+          });
+        } else if (msg.type === 'PAUSE') {
+          setPlayingState(false);
+          applyRemote(() => controller?.pause());
+          broadcast({
+            type: 'PAUSE',
+            currentTime: controller?.getCurrentTime() ?? msg.currentTime,
+            senderId,
+          });
+        } else {
+          setCurrentTime(msg.currentTime);
+          applyRemote(() => controller?.seekTo(msg.currentTime));
+          broadcast({
+            type: 'SEEK',
+            currentTime: msg.currentTime,
+            senderId,
+          });
+        }
+        return;
+      }
+      // A guest must ignore a peer-to-peer PLAY/PAUSE/SEEK that did not come
+      // from the host (old clients still broadcast directly).
+      if (
+        !isHost &&
+        (msg.type === 'PLAY' || msg.type === 'PAUSE' || msg.type === 'SEEK') &&
+        msg.senderId !== myId &&
+        !isFromHostAuthority(fromPeerId)
+      ) {
+        return;
+      }
       switch (msg.type) {
         case 'PLAY': {
           setPlayingState(true);
@@ -1143,7 +1280,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(msg);
       }
     },
-    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]
+    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]
   );
 
   const reportLocalEvent = useCallback(
@@ -1160,7 +1297,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       const senderId = myId ?? '';
       if (e.kind === 'PLAY') {
         setPlayingState(true);
-        broadcast({ type: 'PLAY', currentTime: e.currentTime, senderId });
+        sendPlaybackCommand({ type: 'PLAY', currentTime: e.currentTime, senderId });
       } else if (e.kind === 'PAUSE') {
         setPlayingState(false);
         // A local pause leaves nothing to chase; do not keep the fallback
@@ -1171,7 +1308,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         clearResyncPending();
         setSyncToleranceLag(0);
         publishFallbackLevel(pauseAt);
-        broadcast({ type: 'PAUSE', currentTime: e.currentTime, senderId });
+        sendPlaybackCommand({ type: 'PAUSE', currentTime: e.currentTime, senderId });
       } else if (e.kind === 'END') {
         setPlayingState(false);
         const cur = currentIdRef.current;
@@ -1181,7 +1318,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         }
       }
     },
-    [broadcast, canControlPlaybackNow, isHost, myId, publishFallbackLevel, setPlayingState]
+    [canControlPlaybackNow, isHost, myId, publishFallbackLevel, sendPlaybackCommand, setPlayingState]
   );
 
   const localSeek = useCallback(
@@ -1195,9 +1332,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       publishFallbackLevel(at);
       setCurrentTime(seconds);
       applyRemote(() => controllerRef.current?.seekTo(seconds));
-      broadcast({ type: 'SEEK', currentTime: seconds, senderId: myId ?? '' });
+      sendPlaybackCommand({ type: 'SEEK', currentTime: seconds, senderId: myId ?? '' });
     },
-    [applyRemote, broadcast, canControlPlaybackNow, myId, publishFallbackLevel]
+    [applyRemote, canControlPlaybackNow, myId, publishFallbackLevel, sendPlaybackCommand]
   );
 
   /**
