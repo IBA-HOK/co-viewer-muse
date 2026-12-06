@@ -747,6 +747,21 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     [isHost, resolveHostPeerId]
   );
 
+  /**
+   * Host-only room state (#84). The host applies only messages it sent itself
+   * (its transport echoes) and a guest applies only messages relayed by the
+   * host. The claimed sender must also match the transport peer so a guest
+   * cannot impersonate the host or another peer.
+   */
+  const isAuthorizedRoomStateMessage = useCallback(
+    (msg: SyncMessage, fromPeerId: string): boolean => {
+      if (msg.senderId !== fromPeerId) return false;
+      if (isHost) return fromPeerId === myId;
+      return isFromHostAuthority(fromPeerId);
+    },
+    [isFromHostAuthority, isHost, myId]
+  );
+
   const canControlPlaybackNow = useCallback(() => {
     if (isHost) return true;
     if (driveModeRef.current) return true;
@@ -814,6 +829,20 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // malformed message must be dropped before it mutates any room state.
       if (!isValidSyncMessage(msg)) return;
       const senderId = myId ?? '';
+      // Room state is host-authoritative: a guest must not be able to rewrite
+      // the participant roster, the playing media, drive mode or VC state by
+      // broadcasting these messages. Only the host's own sends (host side) or
+      // host-relayed sends (guest side) may apply; unauthorized messages are
+      // dropped before they mutate state or get re-broadcast.
+      if (
+        (msg.type === 'PARTICIPANTS' ||
+          msg.type === 'STATE_SNAPSHOT' ||
+          msg.type === 'DRIVE_MODE' ||
+          msg.type === 'VC_STATE') &&
+        !isAuthorizedRoomStateMessage(msg, fromPeerId)
+      ) {
+        return;
+      }
       // Host-authoritative guest operations: a guest never mutates other
       // guests directly. The host applies the command to its own player,
       // rejects it when the sender lacks permission, and then broadcasts the
@@ -1290,7 +1319,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
-        (msg.type === 'VC_PEER' || msg.type === 'VC_STATE')
+        msg.type === 'VC_PEER'
       ) {
         broadcast(msg);
       }
@@ -1298,7 +1327,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(msg);
       }
     },
-    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]
+    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]
   );
 
   const reportLocalEvent = useCallback(
