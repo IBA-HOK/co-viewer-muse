@@ -98,6 +98,12 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const destinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const localAnalyserRef = useRef<AnalyserNode | null>(null);
   const remoteAnalysersRef = useRef<Map<string, RemoteAnalyser>>(new Map());
+  /** <audio> elements used when the Web Audio path is unavailable. */
+  const fallbackAudioRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  /** Per-peer mixer settings (0..1), kept even without a GainNode. */
+  const peerVolumesRef = useRef<Map<string, number>>(new Map());
+  /** Master mixer setting (0..1), kept even without a GainNode. */
+  const masterVolumeRef = useRef(1);
   const masterGainRef = useRef<GainNode | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef<Map<string, MediaConnection>>(new Map());
@@ -127,6 +133,42 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     setRemoteStreams((prev) => ({ ...prev, [peerId]: stream }));
   }, []);
 
+  /** Effective fallback volume: per-peer setting × master setting (0..1). */
+  const fallbackVolume = useCallback(
+    (peerId: string) =>
+      Math.max(
+        0,
+        Math.min(1, (peerVolumesRef.current.get(peerId) ?? 1) * masterVolumeRef.current)
+      ),
+    []
+  );
+
+  /** Stop and release the fallback <audio> for a peer, if any. */
+  const releaseFallbackAudio = useCallback((peerId: string) => {
+    const audio = fallbackAudioRef.current.get(peerId);
+    if (!audio) return;
+    try {
+      audio.pause();
+    } catch {
+      /* noop */
+    }
+    audio.srcObject = null;
+    fallbackAudioRef.current.delete(peerId);
+  }, []);
+
+  /** Stop and release every fallback <audio>. */
+  const releaseAllFallbackAudio = useCallback(() => {
+    fallbackAudioRef.current.forEach((audio) => {
+      try {
+        audio.pause();
+      } catch {
+        /* noop */
+      }
+      audio.srcObject = null;
+    });
+    fallbackAudioRef.current.clear();
+  }, []);
+
   const removeRemoteStream = useCallback((peerId: string) => {
     const entry = remoteAnalysersRef.current.get(peerId);
     if (entry) {
@@ -147,13 +189,14 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       }
       remoteAnalysersRef.current.delete(peerId);
     }
+    releaseFallbackAudio(peerId);
     setRemoteStreams((prev) => {
       if (!prev[peerId]) return prev;
       const next = { ...prev };
       delete next[peerId];
       return next;
     });
-  }, []);
+  }, [releaseFallbackAudio]);
 
   /**
    * Whether `call` is still the connection currently tracked for `peerId`.
@@ -190,49 +233,69 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     return Math.min(1, rms * 3);
   }, []);
 
-  const attachRemote = useCallback((peerId: string, stream: MediaStream) => {
-    const ctx = audioCtxRef.current;
-    if (!ctx) {
-      const audio = document.createElement('audio');
-      audio.srcObject = stream;
-      (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-      audio.autoplay = true;
-      void audio.play().catch(() => {});
-      return;
-    }
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-    try {
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.3;
-      const gain = ctx.createGain();
-      let savedMixer: SavedMixerValues | null = null;
-      try {
-        const saved = localStorage.getItem('co-viewer:mixer');
-        if (saved) savedMixer = JSON.parse(saved) as SavedMixerValues;
-      } catch {}
-      gain.gain.value = resolvePeerGain(savedMixer, peerId);
-      source.connect(analyser);
-      analyser.connect(gain);
-      const master = masterGainRef.current;
-      if (master) gain.connect(master);
-      else gain.connect(ctx.destination);
-      const prev = remoteAnalysersRef.current.get(peerId);
+  const attachFallback = useCallback(
+    (peerId: string, stream: MediaStream) => {
+      const prev = fallbackAudioRef.current.get(peerId);
       if (prev) {
-        try { prev.source.disconnect(); } catch {}
-        try { prev.analyser.disconnect(); } catch {}
-        try { prev.gain.disconnect(); } catch {}
+        try {
+          prev.pause();
+        } catch {
+          /* noop */
+        }
+        prev.srcObject = null;
       }
-      remoteAnalysersRef.current.set(peerId, { source, analyser, gain });
-    } catch {
       const audio = document.createElement('audio');
       audio.srcObject = stream;
       (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
       audio.autoplay = true;
+      audio.volume = fallbackVolume(peerId);
+      fallbackAudioRef.current.set(peerId, audio);
       void audio.play().catch(() => {});
-    }
-  }, []);
+    },
+    [fallbackVolume]
+  );
+
+  const attachRemote = useCallback(
+    (peerId: string, stream: MediaStream) => {
+      const ctx = audioCtxRef.current;
+      if (!ctx) {
+        attachFallback(peerId, stream);
+        return;
+      }
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      try {
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.3;
+        const gain = ctx.createGain();
+        let savedMixer: SavedMixerValues | null = null;
+        try {
+          const saved = localStorage.getItem('co-viewer:mixer');
+          if (saved) savedMixer = JSON.parse(saved) as SavedMixerValues;
+        } catch {}
+        gain.gain.value = resolvePeerGain(savedMixer, peerId);
+        source.connect(analyser);
+        analyser.connect(gain);
+        const master = masterGainRef.current;
+        if (master) gain.connect(master);
+        else gain.connect(ctx.destination);
+        const prev = remoteAnalysersRef.current.get(peerId);
+        if (prev) {
+          try { prev.source.disconnect(); } catch {}
+          try { prev.analyser.disconnect(); } catch {}
+          try { prev.gain.disconnect(); } catch {}
+        }
+        remoteAnalysersRef.current.set(peerId, { source, analyser, gain });
+        // The Web Audio path now owns playback; stop any fallback element so
+        // the same stream is not played twice.
+        releaseFallbackAudio(peerId);
+      } catch {
+        attachFallback(peerId, stream);
+      }
+    },
+    [attachFallback, releaseFallbackAudio]
+  );
 
   const onRemoteStream = useCallback(
     (peerId: string, stream: MediaStream) => {
@@ -541,6 +604,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     connectionsRef.current.clear();
     answeredRef.current.clear();
     setRemoteStreams({});
+    releaseAllFallbackAudio();
 
     rawStreamRef.current?.getTracks().forEach((t) => t.stop());
     rawStreamRef.current = null;
@@ -574,7 +638,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     setMuted(false);
     mutedRef.current = false;
     broadcastVcPeer(false);
-  }, [stopMeter, broadcastVcPeer]);
+  }, [stopMeter, broadcastVcPeer, releaseAllFallbackAudio]);
 
   const hostStart = useCallback(async () => {
     if (!isHost) return;
@@ -618,23 +682,38 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   }, [noiseCancelAvailable, applyNoiseCancel]);
 
   const setPeerVolume = useCallback((peerId: string, volume: number) => {
+    const value = Math.max(0, Math.min(1, volume / 100));
+    peerVolumesRef.current.set(peerId, value);
     const e = remoteAnalysersRef.current.get(peerId);
-    if (e) e.gain.gain.value = Math.max(0, Math.min(1, volume / 100));
-  }, []);
+    if (e) e.gain.gain.value = value;
+    const audio = fallbackAudioRef.current.get(peerId);
+    if (audio) audio.volume = fallbackVolume(peerId);
+  }, [fallbackVolume]);
 
   const setMasterVolume = useCallback((volume: number) => {
+    const value = Math.max(0, Math.min(1, volume / 100));
+    masterVolumeRef.current = value;
     const g = masterGainRef.current;
-    if (g) g.gain.value = Math.max(0, Math.min(1, volume / 100));
+    if (g) g.gain.value = value;
+    fallbackAudioRef.current.forEach((audio, peerId) => {
+      audio.volume = Math.max(
+        0,
+        Math.min(1, (peerVolumesRef.current.get(peerId) ?? 1) * value)
+      );
+    });
   }, []);
 
   const getPeerVolume = useCallback((peerId: string) => {
     const e = remoteAnalysersRef.current.get(peerId);
-    return e ? Math.round(e.gain.gain.value * 100) : 100;
+    if (e) return Math.round(e.gain.gain.value * 100);
+    const stored = peerVolumesRef.current.get(peerId);
+    return stored !== undefined ? Math.round(stored * 100) : 100;
   }, []);
 
   const getMasterVolume = useCallback(() => {
     const g = masterGainRef.current;
-    return g ? Math.round(g.gain.value * 100) : 100;
+    if (g) return Math.round(g.gain.value * 100);
+    return Math.round(masterVolumeRef.current * 100);
   }, []);
   const handleIncomingCall = useCallback(
     (call: MediaConnection) => {
@@ -742,10 +821,11 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       lastPublishedLocalLevelRef.current = null;
       connectionsRef.current.forEach((c) => c.close());
       connectionsRef.current.clear();
+      releaseAllFallbackAudio();
       rawStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioCtxRef.current?.close().catch(() => undefined);
     },
-    []
+    [releaseAllFallbackAudio]
   );
 
   return {
