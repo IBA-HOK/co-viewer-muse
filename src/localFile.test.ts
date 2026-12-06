@@ -6,6 +6,7 @@ import {
   formatDuration,
   localIntegritySampleOffsets,
   matchLocalFile,
+  mediaTypeWarning,
   probeLocalMedia,
   verifyLocalMediaIntegrity,
 } from './localFile';
@@ -243,5 +244,32 @@ describe('probeLocalMedia', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
     vi.useRealTimers();
+  });
+});
+
+describe('mediaTypeWarning', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns null when the MIME type is empty', () => {
+    expect(mediaTypeWarning('')).toBeNull();
+  });
+
+  it('warns when canPlayType reports no support', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    expect(mediaTypeWarning('video/x-matroska')).toMatch(/再生できない/);
+  });
+
+  it('stays silent when canPlayType accepts the type', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    expect(mediaTypeWarning('video/mp4')).toBeNull();
+  });
+
+  it('stays silent when canPlayType is unavailable', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation(() => {
+      throw new Error('not implemented');
+    });
+    expect(mediaTypeWarning('video/mp4')).toBeNull();
   });
 });

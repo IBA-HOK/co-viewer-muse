@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import LocalFilePanel from './LocalFilePanel';
-import { probeLocalMedia } from '../localFile';
+import { mediaTypeWarning, probeLocalMedia } from '../localFile';
 import type { LocalMediaMeta } from '../types';
 
 vi.mock('../localFile', async (importOriginal) => {
@@ -12,6 +12,7 @@ vi.mock('../localFile', async (importOriginal) => {
   return {
     ...actual,
     probeLocalMedia: vi.fn(),
+    mediaTypeWarning: vi.fn(),
   };
 });
 
@@ -23,10 +24,13 @@ const META: LocalMediaMeta = {
 };
 
 const probe = vi.mocked(probeLocalMedia);
+const mediaWarning = vi.mocked(mediaTypeWarning);
 
 beforeEach(() => {
   probe.mockReset();
   probe.mockResolvedValue(META);
+  mediaWarning.mockReset();
+  mediaWarning.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -51,6 +55,9 @@ describe('LocalFilePanel', () => {
       (screen.getByRole('button', { name: 'UPLOAD' }) as HTMLButtonElement)
         .disabled
     ).toBe(true);
+    expect(screen.getByTestId('local-file-readonly').textContent).toContain(
+      'VIEWER · QUEUE READ ONLY'
+    );
   });
 
   it('probes the selected file and adds it immediately', async () => {
@@ -85,6 +92,33 @@ describe('LocalFilePanel', () => {
     expect(onAddFile).not.toHaveBeenCalled();
   });
 
+  it('lists supported formats and the no-transcode limitation', () => {
+    render(<LocalFilePanel canQueue onAddFile={vi.fn()} />);
+    const hint = screen.getByTestId('local-file-format-hint').textContent ?? '';
+    expect(hint).toContain('.mp4');
+    expect(hint).toContain('トランスコードは行いません');
+    expect(hint).toContain('ブラウザがネイティブに再生できる形式のみ');
+  });
+
+  it('shows the canPlayType warning but still adds the file', async () => {
+    mediaWarning.mockReturnValue(
+      'この形式はブラウザで再生できない可能性があります。'
+    );
+    const onAddFile = vi.fn();
+    render(<LocalFilePanel canQueue onAddFile={onAddFile} />);
+
+    const file = new File(['abcd'], 'clip.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByTestId('local-file-panel-input'), {
+      target: { files: [file] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('local-file-format-warning')).toBeTruthy();
+    });
+    expect(mediaWarning).toHaveBeenCalledWith('video/mp4');
+    expect(onAddFile).toHaveBeenCalledWith(file, META);
+  });
+
   it('uses canUpload to keep guests read-only in PeerJS mode', () => {
     render(
       <LocalFilePanel canQueue canUpload={false} onAddFile={vi.fn()} />
@@ -92,5 +126,9 @@ describe('LocalFilePanel', () => {
     expect(
       (screen.getByTestId('local-file-panel-input') as HTMLInputElement).disabled
     ).toBe(true);
+    expect(screen.getByTestId('local-file-host-only').textContent).toContain(
+      'ホストがファイルを追加します'
+    );
+    expect(screen.queryByTestId('local-file-readonly')).toBeNull();
   });
 });

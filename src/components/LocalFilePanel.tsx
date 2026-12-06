@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { probeLocalMedia } from '../localFile';
+import { mediaTypeWarning, probeLocalMedia } from '../localFile';
 import type { LocalMediaMeta } from '../types';
 
 interface LocalFilePanelProps {
@@ -17,7 +17,8 @@ interface LocalFilePanelProps {
 
 /**
  * The former "expand panel" button is now the upload button: no panel
- * expansion, no format lecture, and no false "no upload" claim.
+ * expansion and no false "no upload" claim. The supported-format hint and the
+ * `canPlayType` warning are kept because #79 requires them next to the picker.
  */
 export default function LocalFilePanel({
   canQueue,
@@ -28,13 +29,18 @@ export default function LocalFilePanel({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
   const handleSelect = async (picked: File | null) => {
     if (!picked || !uploadEnabled) return;
     setBusy(true);
     setError(null);
+    setWarning(null);
     try {
       const probed = await probeLocalMedia(picked);
+      // `canPlayType` is only a hint; the decoder is the final judge. Show the
+      // warning but still queue the file so the player can report a real error.
+      setWarning(mediaTypeWarning(probed.mimeType));
       onAddFile(picked, probed);
     } catch (err) {
       setError(
@@ -78,11 +84,42 @@ export default function LocalFilePanel({
           e.currentTarget.value = '';
         }}
       />
+      {!canQueue && (
+        <p
+          className="nothing-mono w-full text-[10px] tracking-widest text-[var(--nothing-text-dim)]"
+          data-testid="local-file-readonly"
+        >
+          VIEWER · QUEUE READ ONLY
+        </p>
+      )}
+      {canQueue && !uploadEnabled && (
+        <p
+          className="nothing-mono w-full text-[10px] tracking-widest text-[var(--nothing-text-dim)]"
+          data-testid="local-file-host-only"
+        >
+          このルームではホストがファイルを追加します。
+        </p>
+      )}
       {error && (
         <p className="nothing-mono w-full border border-[var(--nothing-red)]/30 bg-[var(--nothing-red-dim)] px-2 py-1 text-xs text-[var(--nothing-red)]">
           ⚠ {error}
         </p>
       )}
+      {warning && !error && (
+        <p
+          className="nothing-mono w-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300"
+          data-testid="local-file-format-warning"
+        >
+          ⚠ {warning}
+        </p>
+      )}
+      <p
+        className="nothing-mono w-full text-[10px] leading-relaxed text-[var(--nothing-text-dim)]"
+        data-testid="local-file-format-hint"
+      >
+        対応の目安: .mp4 / .m4v / .webm / .ogv / .mp3 / .m4a / .aac / .wav / .ogg /
+        .flac。ブラウザがネイティブに再生できる形式のみ利用できます（トランスコードは行いません）。
+      </p>
     </div>
   );
 }
