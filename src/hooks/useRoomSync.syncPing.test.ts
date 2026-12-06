@@ -2,8 +2,13 @@
  * @vitest-environment jsdom
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { createElement } from 'react';
+import { act, render, renderHook } from '@testing-library/react';
 import { useRoomSync } from './useRoomSync';
+import {
+  useNiconicoPlayer,
+  type UseNiconicoPlayerResult,
+} from './useNiconicoPlayer';
 import type { PlayerController, SyncMessage } from '../types';
 
 function makeController(isPlaying: boolean): PlayerController {
@@ -178,5 +183,87 @@ describe('useRoomSync · SYNC_PING emit gate', () => {
       currentTime: 12,
       isPlaying: true,
     });
+  });
+});
+
+/**
+ * End-to-end check for issue #76: the host's Niconico adapter must keep
+ * `getIsPlaying()` true while the embed rebuffers, so the periodic SYNC_PING
+ * never flips guests to "paused" during a host rebuffer.
+ */
+describe('useRoomSync · SYNC_PING with the Niconico player buffering', () => {
+  const NICO_ORIGIN = 'https://embed.nicovideo.jp';
+  const STATUS = { BUFFERING: 1, PLAYING: 2 } as const;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps broadcasting isPlaying: true while the host Niconico player rebuffers', () => {
+    const broadcast = vi.fn();
+    const sendTo = vi.fn();
+    let nico: UseNiconicoPlayerResult | null = null;
+
+    function Harness() {
+      const nicoPlayer = useNiconicoPlayer({
+        isRemoteSyncingRef: { current: false },
+        onLocalEvent: vi.fn(),
+      });
+      const sync = useRoomSync({
+        isHost: true,
+        myId: 'host-1',
+        connected: true,
+        myName: 'Host',
+        broadcast,
+        sendTo,
+        shouldEmitSyncPing: () => true,
+      });
+      sync.controllerRef.current = nicoPlayer;
+      nico = nicoPlayer;
+      return createElement('div', { ref: nicoPlayer.containerRef });
+    }
+
+    const view = render(createElement(Harness));
+    act(() => nico!.loadMedia('sm9'));
+
+    const iframe = view.container.querySelector('iframe');
+    if (!iframe) throw new Error('niconico iframe not mounted');
+    const playerId = new URL(iframe.src).searchParams.get('playerId');
+    if (!playerId) throw new Error('playerId missing from embed URL');
+
+    const emitPlayerStatus = (playerStatus: number) => {
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: NICO_ORIGIN,
+            data: {
+              sourceConnectorType: 0,
+              playerId,
+              eventName: 'playerStatusChange',
+              data: { playerStatus },
+            },
+          })
+        );
+      });
+    };
+
+    emitPlayerStatus(STATUS.PLAYING);
+    emitPlayerStatus(STATUS.BUFFERING);
+    expect(nico!.getIsPlaying()).toBe(true);
+    expect(nico!.isBuffering()).toBe(true);
+
+    broadcast.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+
+    const pings = syncPings(broadcast);
+    expect(pings).toHaveLength(1);
+    expect(pings[0]).toMatchObject({ type: 'SYNC_PING', isPlaying: true });
   });
 });

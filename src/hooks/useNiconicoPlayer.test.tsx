@@ -98,7 +98,7 @@ afterEach(() => {
 });
 
 describe('useNiconicoPlayer · playerStatusChange', () => {
-  it('tracks BUFFERING without broadcasting a PAUSE', () => {
+  it('tracks BUFFERING without broadcasting a PAUSE and keeps the play intent', () => {
     const { result, onLocalEvent, emitPlayerStatus } = mountHook();
 
     emitPlayerStatus(STATUS.PLAYING);
@@ -106,8 +106,28 @@ describe('useNiconicoPlayer · playerStatusChange', () => {
 
     emitPlayerStatus(STATUS.BUFFERING);
 
+    expect(result.current.getIsPlaying()).toBe(true);
     expect(onLocalEvent).not.toHaveBeenCalled();
     expect(result.current.isBuffering()).toBe(true);
+  });
+
+  it('keeps the stopped intent when BUFFERING arrives before any play or after PAUSED', () => {
+    const { result, onLocalEvent, emitPlayerStatus } = mountHook();
+
+    // Initial state: no PLAYING has been observed yet.
+    emitPlayerStatus(STATUS.BUFFERING);
+    expect(result.current.getIsPlaying()).toBe(false);
+    expect(result.current.isBuffering()).toBe(true);
+
+    // Explicit PAUSE clears the intent; a following rebuffer must not revive it.
+    emitPlayerStatus(STATUS.PLAYING);
+    emitPlayerStatus(STATUS.PAUSED);
+    onLocalEvent.mockClear();
+
+    emitPlayerStatus(STATUS.BUFFERING);
+    expect(result.current.getIsPlaying()).toBe(false);
+    expect(result.current.isBuffering()).toBe(true);
+    expect(onLocalEvent).not.toHaveBeenCalled();
   });
 
   it('broadcasts PLAY / PAUSE / END exactly once for their statuses', () => {

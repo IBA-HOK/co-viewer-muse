@@ -243,7 +243,18 @@ export function useNiconicoPlayer(
           break;
         case 'playerStatusChange': {
           const status = Number(data.data?.playerStatus);
-          isPlayingRef.current = status === NICO_STATUS.PLAYING;
+          // Only explicit play/pause/end transitions change the play *intent*.
+          // BUFFERING (and unknown statuses) must preserve the previous intent:
+          // a host rebuffer is not a pause, and broadcasting it as one would
+          // pause every guest (see issue #76). This mirrors the YouTube adapter.
+          if (status === NICO_STATUS.PLAYING) {
+            isPlayingRef.current = true;
+          } else if (
+            status === NICO_STATUS.PAUSED ||
+            status === NICO_STATUS.ENDED
+          ) {
+            isPlayingRef.current = false;
+          }
           // Drift corrections are meaningless while the embed is loading; the
           // sync layer reads this to hold off seeks during a rebuffer.
           bufferingRef.current = status === NICO_STATUS.BUFFERING;
