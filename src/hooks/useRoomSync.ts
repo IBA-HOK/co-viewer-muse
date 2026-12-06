@@ -108,7 +108,11 @@ export interface UseRoomSyncResult {
   removeFromQueue: (id: string) => void;
   moveInQueue: (fromIndex: number, toIndex: number) => void;
   delegateController: (peerId: string, role: Role) => void;
-  setMyNickname: (name: string) => void;
+  /**
+   * Rename the local participant. Returns false when the host rejects the
+   * change because another participant already uses the same base name.
+   */
+  setMyNickname: (name: string) => boolean;
   onGuestJoined: (peerId: string, name: string) => void;
   onGuestLeft: (peerId: string) => void;
   onHostLost: () => void;
@@ -148,6 +152,19 @@ function dedupeParticipants(list: Participant[]): Participant[] {
 
 export function normalizeName(s: string): string {
   return s.trim().toLowerCase();
+}
+
+/**
+ * The comparable display name of a participant. The host entry carries a
+ * display-only " (Host)" suffix, so duplicate checks must compare its base
+ * name (the name used in chat) rather than the suffixed display name.
+ */
+export function canonicalParticipantName(p: Participant): string {
+  const base =
+    p.isHost && p.name.endsWith(' (Host)')
+      ? p.name.slice(0, -' (Host)'.length)
+      : p.name;
+  return normalizeName(base);
 }
 
 export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
@@ -1188,7 +1205,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           if (
             participantsRef.current.some(
               (p) =>
-                p.peerId !== msg.peerId && normalizeName(p.name) === nextNorm
+                p.peerId !== msg.peerId &&
+                canonicalParticipantName(p) === nextNorm
             )
           ) {
             break;
@@ -1783,16 +1801,27 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   );
 
   const setMyNickname = useCallback(
-    (name: string) => {
+    (name: string): boolean => {
       const trimmed = name.trim();
-      if (!trimmed) return;
+      if (!trimmed) return false;
       if (!isHost) {
         // On a guest this is only a rename request. The host validates it
         // (e.g. rejects a duplicate name) and the resulting PARTICIPANTS
         // broadcast is authoritative, so the local self entry must not be
         // updated optimistically.
         broadcast({ type: 'NAME_UPDATE', peerId: myId ?? '', name: trimmed, senderId: myId ?? '' });
-        return;
+        return true;
+      }
+      const nextNorm = normalizeName(trimmed);
+      // The host's chat display name is its base name without the " (Host)"
+      // suffix. Reject a rename that would collide with another participant's
+      // base name, otherwise two participants become indistinguishable.
+      if (
+        participantsRef.current.some(
+          (p) => p.peerId !== myId && canonicalParticipantName(p) === nextNorm
+        )
+      ) {
+        return false;
       }
       const selfName = `${trimmed} (Host)`;
       const updated = dedupeParticipants(
@@ -1802,6 +1831,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       );
       commitParticipants(updated);
       broadcast({ type: 'PARTICIPANTS', participants: updated, senderId: myId ?? '' });
+      return true;
     },
     [broadcast, commitParticipants, isHost, myId]
   );

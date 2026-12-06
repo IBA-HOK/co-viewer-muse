@@ -999,6 +999,51 @@ describe('useRoomSync · NAME_UPDATE controller memory migration', () => {
       expect.objectContaining({ type: 'PARTICIPANTS' })
     );
   });
+
+  it('rejects a guest rename that matches the host base name', () => {
+    const { result, broadcast } = mountHost(makeController());
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Alice');
+    });
+    broadcast.mockClear();
+
+    act(() => {
+      result.current.handleIncoming(
+        { type: 'NAME_UPDATE', peerId: 'guest-1', name: '  hOsT ', senderId: 'guest-1' },
+        'guest-1'
+      );
+    });
+
+    expect(
+      result.current.participants.find((p) => p.peerId === 'guest-1')?.name
+    ).toBe('Alice');
+    expect(
+      result.current.participants.find((p) => p.isHost)?.name
+    ).toBe('Host (Host)');
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('rejects a host rename that matches another participant base name', () => {
+    const { result, broadcast } = mountHost(makeController());
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Alice');
+    });
+    broadcast.mockClear();
+
+    let accepted = true;
+    act(() => {
+      accepted = result.current.setMyNickname('  aLiCe ');
+    });
+
+    expect(accepted).toBe(false);
+    expect(
+      result.current.participants.find((p) => p.isHost)?.name
+    ).toBe('Host (Host)');
+    expect(
+      result.current.participants.find((p) => p.peerId === 'guest-1')?.name
+    ).toBe('Alice');
+    expect(broadcast).not.toHaveBeenCalled();
+  });
 });
 
 

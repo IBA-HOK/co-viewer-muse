@@ -287,6 +287,34 @@ export default function App() {
   const nicknameBroadcastTimerRef = useRef<number | null>(null);
   const lastNicknameRef = useRef(nickname);
 
+  /**
+   * Apply a nickname change and, when the host rejects it as a duplicate,
+   * restore the confirmed host name so the input does not show a name that
+   * was never applied.
+   */
+  const applyNickname = useCallback(
+    (name: string) => {
+      const sync = roomSyncRef.current;
+      if (!sync) return;
+      if (sync.setMyNickname(name) !== false) return;
+      const self =
+        sync.participants.find(
+          (p) => p.isHost && p.peerId === transport.myId
+        ) ?? sync.participants.find((p) => p.isHost);
+      const confirmed = self
+        ? self.name.endsWith(' (Host)')
+          ? self.name.slice(0, -' (Host)'.length)
+          : self.name
+        : lastValidNicknameRef.current;
+      lastValidNicknameRef.current = confirmed;
+      // Mark the restored value as current so the nickname effect does not
+      // re-broadcast it.
+      lastNicknameRef.current = confirmed;
+      setNickname(confirmed);
+    },
+    [transport.myId]
+  );
+
   useEffect(() => {
     // An empty/whitespace-only value is not a confirmed name: keep the last
     // valid one (blur restores it) and never broadcast it.
@@ -295,11 +323,9 @@ export default function App() {
     // made from this point on need a debounced broadcast.
     if (lastNicknameRef.current === nickname) return;
     lastNicknameRef.current = nickname;
-    scheduleNicknameBroadcast(nicknameBroadcastTimerRef, nickname, (name) => {
-      roomSyncRef.current?.setMyNickname(name);
-    });
+    scheduleNicknameBroadcast(nicknameBroadcastTimerRef, nickname, applyNickname);
     return () => cancelNicknameBroadcast(nicknameBroadcastTimerRef);
-  }, [nickname]);
+  }, [nickname, applyNickname]);
 
   const chatSeq = roomSync.chatSeq;
   const unreadCount = computeUnreadChatCount(
@@ -1408,7 +1434,7 @@ export default function App() {
                 flushNicknameBroadcast(
                   nicknameBroadcastTimerRef,
                   nickname,
-                  (name) => roomSyncRef.current?.setMyNickname(name)
+                  applyNickname
                 );
               }}
               placeholder="DISPLAY NAME"
