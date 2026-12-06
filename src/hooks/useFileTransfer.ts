@@ -142,6 +142,9 @@ interface IncomingTransfer {
   finished: boolean;
   /** Present only while MSE progressive playback is active. */
   streaming: MediaStreamReceiver | null;
+  /** The MediaSource URL has been handed to the player. */
+  streamingAnnounced: boolean;
+  /** sourceopen has fired and the SourceBuffer accepts appends. */
   streamingReady: boolean;
 }
 
@@ -287,9 +290,10 @@ export function useFileTransfer(
       incoming.streaming = null;
       removeReceiver(receiver);
       receiver.abort();
-      const wasReady = incoming.streamingReady;
+      const wasAnnounced = incoming.streamingAnnounced;
+      incoming.streamingAnnounced = false;
       incoming.streamingReady = false;
-      if (notifyApp && wasReady) {
+      if (notifyApp && wasAnnounced) {
         optsRef.current.onStreamingEnded?.(incoming.videoId);
       }
     },
@@ -809,6 +813,7 @@ export function useFileTransfer(
               previewFirst,
               finished: false,
               streaming: null,
+              streamingAnnounced: false,
               streamingReady: false,
             };
             const isPreviewPlaying = keptPreviewRef.current.has(data.videoId);
@@ -822,7 +827,7 @@ export function useFileTransfer(
               let receiver: MediaStreamReceiver | null = null;
               receiver = createMediaStreamReceiver({
                 mimeType: data.meta.mimeType,
-                onReady: (url) => {
+                onReady: () => {
                   // Ignore a late sourceopen after cancel/replacement.
                   if (
                     incomingRef.current.get(data.transferId) !== incoming ||
@@ -831,12 +836,10 @@ export function useFileTransfer(
                   ) {
                     return;
                   }
+                  // The URL itself was handed over on the first chunk: a real
+                  // MediaSource only fires sourceopen after the URL has been
+                  // attached to an HTMLMediaElement.
                   incoming.streamingReady = true;
-                  optsRef.current.onStreamingReady?.(
-                    incoming.videoId,
-                    url,
-                    incoming.meta
-                  );
                   if (isPreview) {
                     setPreviewStatusSafe({
                       phase: 'streaming',
@@ -859,9 +862,10 @@ export function useFileTransfer(
                   // The receiver has already aborted + revoked its URL.
                   if (receiver) streamingReceiversRef.current.delete(receiver);
                   incoming.streaming = null;
-                  const wasReady = incoming.streamingReady;
+                  const wasAnnounced = incoming.streamingAnnounced;
+                  incoming.streamingAnnounced = false;
                   incoming.streamingReady = false;
-                  if (wasReady) {
+                  if (wasAnnounced) {
                     optsRef.current.onStreamingEnded?.(incoming.videoId);
                   }
                   if (
@@ -1042,6 +1046,7 @@ export function useFileTransfer(
                 // replaces it; only report "ready" for the preview stage.
                 const receiver = done.streaming;
                 done.streaming = null;
+                done.streamingAnnounced = false;
                 done.streamingReady = false;
                 incomingRef.current.delete(done.transferId);
                 if (receiver) {
@@ -1072,9 +1077,10 @@ export function useFileTransfer(
                 integrity: done.integrity,
               });
               if (receiver) {
-                if (done.streamingReady) {
+                if (done.streamingAnnounced) {
                   optsRef.current.onStreamingEnded?.(done.videoId);
                 }
+                done.streamingAnnounced = false;
                 done.streamingReady = false;
                 setTimeout(() => {
                   removeReceiver(receiver);
@@ -1134,9 +1140,21 @@ export function useFileTransfer(
       incoming.receivedBytes += frame.payload.byteLength;
       // MSE copies the bytes on appendBuffer; keeping the chunk for the final
       // Blob verification doubles the buffered memory by design.
-      if (incoming.streaming) {
+      const streaming = incoming.streaming;
+      if (streaming) {
+        if (!incoming.streamingAnnounced) {
+          // Attach the MediaSource URL on the first chunk. Waiting for
+          // sourceopen here would deadlock: browsers only fire it once the
+          // URL has been assigned to a media element.
+          incoming.streamingAnnounced = true;
+          optsRef.current.onStreamingReady?.(
+            incoming.videoId,
+            streaming.url,
+            incoming.meta
+          );
+        }
         try {
-          incoming.streaming.append(frame.payload);
+          streaming.append(frame.payload);
         } catch {
           // A synchronous append failure is handled by the receiver's error
           // callback; the transfer itself continues.

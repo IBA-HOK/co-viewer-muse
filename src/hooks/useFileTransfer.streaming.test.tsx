@@ -198,7 +198,7 @@ afterEach(() => {
 
 function renderGuest(
   channel: TransportFileChannel,
-  activeVideoId: string,
+  activeVideoId: string | (() => string),
   onFileReceived: ReturnType<typeof vi.fn>,
   onStreamingReady: ReturnType<typeof vi.fn>,
   onStreamingEnded: ReturnType<typeof vi.fn>
@@ -211,7 +211,10 @@ function renderGuest(
       hostPeerId: 'host-1',
       peers: [],
       currentLocal: null,
-      activeVideoId,
+      activeVideoId:
+        typeof activeVideoId === 'function'
+          ? activeVideoId()
+          : activeVideoId,
       hasLocalFile: () => false,
       channel,
       onFileReceived,
@@ -266,6 +269,10 @@ describe('useFileTransfer MSE streaming', () => {
         status.phase === 'transferring' ? status.receivedBytes : -1
       ).toBe(chunks[0].byteLength);
     });
+    // The URL must reach the player before sourceopen: a real MediaSource only
+    // opens once the URL has been attached to a media element.
+    expect(onStreamingReady).toHaveBeenCalledTimes(1);
+    expect(onStreamingReady.mock.calls[0][1]).toMatch(/^blob:test-/);
 
     const mediaSource = FakeMediaSource.instances[0];
     expect(mediaSource).toBeTruthy();
@@ -379,6 +386,120 @@ describe('useFileTransfer MSE streaming', () => {
     const [videoId, receivedFile] = onFileReceived.mock.calls[0];
     expect(videoId).toBe('local-abcdefgh');
     expect(receivedFile.size).toBe(file.size);
+
+    act(() => guest.unmount());
+  }, 15000);
+
+  it('aborts the MediaSource and releases its URL when cancelled', async () => {
+    const { file, meta, chunks } = await makeLocalFile();
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const onStreamingEnded = vi.fn();
+    const guest = renderGuest(
+      channels.guest,
+      'local-abcdefgh',
+      onFileReceived,
+      onStreamingReady,
+      onStreamingEnded
+    );
+
+    act(() => channels.host.open());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 13,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+
+    act(() => {
+      channels.host.send('guest-1', encodeChunkFrame(13, 0, chunks[0]));
+    });
+    await waitFor(() => {
+      expect(onStreamingReady).toHaveBeenCalledTimes(1);
+    });
+
+    const mediaSource = FakeMediaSource.instances[0];
+    act(() => mediaSource.open());
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('streaming');
+    });
+    const url = onStreamingReady.mock.calls[0][1];
+
+    act(() => guest.result.current.cancel());
+
+    await waitFor(() => {
+      expect(mediaSource.sourceBuffer.aborted).toBe(true);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
+      expect(onStreamingEnded).toHaveBeenCalledWith('local-abcdefgh');
+    });
+    expect(guest.result.current.status.phase).toBe('cancelled');
+
+    act(() => guest.unmount());
+  }, 15000);
+
+  it('aborts the MediaSource and releases its URL on a queue change', async () => {
+    const { file, meta, chunks } = await makeLocalFile();
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const onStreamingEnded = vi.fn();
+    let activeVideoId = 'local-abcdefgh';
+    const guest = renderGuest(
+      channels.guest,
+      () => activeVideoId,
+      onFileReceived,
+      onStreamingReady,
+      onStreamingEnded
+    );
+
+    act(() => channels.host.open());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 14,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+
+    act(() => {
+      channels.host.send('guest-1', encodeChunkFrame(14, 0, chunks[0]));
+    });
+    await waitFor(() => {
+      expect(onStreamingReady).toHaveBeenCalledTimes(1);
+    });
+    const url = onStreamingReady.mock.calls[0][1];
+    const mediaSource = FakeMediaSource.instances[0];
+    act(() => mediaSource.open());
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('streaming');
+    });
+
+    activeVideoId = 'local-zzzzzzzz';
+    act(() => guest.rerender());
+
+    await waitFor(() => {
+      expect(mediaSource.sourceBuffer.aborted).toBe(true);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
+      expect(onStreamingEnded).toHaveBeenCalledWith('local-abcdefgh');
+    });
+    expect(guest.result.current.status.phase).toBe('cancelled');
+    if (guest.result.current.status.phase === 'cancelled') {
+      expect(guest.result.current.status.reason).toBe('queue-changed');
+    }
 
     act(() => guest.unmount());
   }, 15000);
