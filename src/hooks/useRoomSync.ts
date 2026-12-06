@@ -999,6 +999,21 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           break;
         }
         case 'SYNC_PING': {
+          // SYNC_PING is the host's time authority message. Validate the
+          // sender before touching any clock/playing state so a rejected ping
+          // cannot poison refs or drive a drift correction. On the host only
+          // its own echo is acceptable (Controllers and drive-mode guests
+          // included: nobody but the host owns time). On a guest, only the
+          // resolved host may apply, and the claimed sender must match the
+          // transport peer. Until the host id resolves, require at least that
+          // match so a peer cannot impersonate another peer.
+          if (isHost) {
+            if (fromPeerId !== myId) return;
+          } else {
+            if (msg.senderId === myId) return;
+            if (msg.senderId !== fromPeerId) return;
+            if (!isFromHostAuthority(fromPeerId)) return;
+          }
           markRoomStateReceived();
           isPlayingRef.current = msg.isPlaying;
           if (driveModeRef.current && !isHost) break;
