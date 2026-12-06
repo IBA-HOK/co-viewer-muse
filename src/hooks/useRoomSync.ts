@@ -167,6 +167,16 @@ export function canonicalParticipantName(p: Participant): string {
   return normalizeName(base);
 }
 
+/**
+ * The display name used to attribute a chat message. The host's participant
+ * entry carries a display-only " (Host)" suffix that must not leak into chat.
+ */
+export function chatDisplayName(p: Participant): string {
+  return p.isHost && p.name.endsWith(' (Host)')
+    ? p.name.slice(0, -' (Host)'.length)
+    : p.name;
+}
+
 export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   const { isHost, myId, connected, myName, broadcast, sendTo } = opts;
   const relayGuestCommands = opts.relayGuestCommands ?? true;
@@ -829,6 +839,11 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // malformed message must be dropped before it mutates any room state.
       if (!isValidSyncMessage(msg)) return;
       const senderId = myId ?? '';
+      // Only a chat message whose attribution the host has verified may be
+      // re-broadcast by the common relay block below. The raw guest message is
+      // never relayed, so a guest cannot speak in another participant's name.
+      let verifiedChat: Extract<SyncMessage, { type: 'CHAT_MESSAGE' }> | null =
+        null;
       // Room state is host-authoritative: a guest must not be able to rewrite
       // the participant roster, the playing media, drive mode or VC state by
       // broadcasting these messages. Only the host's own sends (host side) or
@@ -1316,12 +1331,42 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         case 'CHAT_MESSAGE': {
           // senderId === peerId on this variant: skip echoes of own messages.
           if (msg.senderId === myId) break;
-          const id = `${msg.peerId}-${msg.timestamp}`;
+          let chatMessage = msg;
+          if (isHost && fromPeerId !== myId) {
+            // A guest may only speak for itself, and only when the host can
+            // attribute it to a participant it has actually admitted. Drop
+            // forged or unattributable chat before it is added or relayed.
+            if (msg.senderId !== fromPeerId || msg.peerId !== fromPeerId) break;
+            const participant = participantsRef.current.find(
+              (p) => p.peerId === fromPeerId
+            );
+            if (!participant) break;
+            chatMessage = { ...msg, name: chatDisplayName(participant) };
+            verifiedChat = chatMessage;
+          } else if (!isHost) {
+            // The host-relayed form of a guest chat uses the same peer id for
+            // both fields; anything else is a forged attribution.
+            if (msg.senderId !== msg.peerId) break;
+            const participant = participantsRef.current.find(
+              (p) => p.peerId === msg.peerId
+            );
+            chatMessage = {
+              ...msg,
+              name: participant ? chatDisplayName(participant) : msg.name,
+            };
+          }
+          const id = `${chatMessage.peerId}-${chatMessage.timestamp}`;
           setChatState((prev) => {
             if (prev.messages.some((m) => m.id === id)) return prev;
             const next = [
               ...prev.messages,
-              { id, peerId: msg.peerId, name: msg.name, text: msg.text, timestamp: msg.timestamp },
+              {
+                id,
+                peerId: chatMessage.peerId,
+                name: chatMessage.name,
+                text: chatMessage.text,
+                timestamp: chatMessage.timestamp,
+              },
             ];
             return {
               messages: next.length > 200 ? next.slice(next.length - 200) : next,
@@ -1353,8 +1398,14 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       ) {
         broadcast(msg);
       }
-      if (relayGuestCommands && isHost && fromPeerId !== myId && msg.type === 'CHAT_MESSAGE') {
-        broadcast(msg);
+      if (
+        relayGuestCommands &&
+        isHost &&
+        fromPeerId !== myId &&
+        msg.type === 'CHAT_MESSAGE' &&
+        verifiedChat
+      ) {
+        broadcast(verifiedChat);
       }
     },
     [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]

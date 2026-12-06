@@ -1280,10 +1280,16 @@ describe('useRoomSync · host guest-command relay', () => {
     expect(broadcast).toHaveBeenCalledTimes(2);
     expect(broadcast).toHaveBeenLastCalledWith(guestRestart);
 
+    // Chat attribution requires the sender to be a known participant.
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Guest');
+    });
+    broadcast.mockClear();
+
     act(() => {
       result.current.handleIncoming(guestChat, 'guest-1');
     });
-    expect(broadcast).toHaveBeenCalledTimes(3);
+    expect(broadcast).toHaveBeenCalledTimes(1);
     expect(broadcast).toHaveBeenLastCalledWith(guestChat);
   });
 
