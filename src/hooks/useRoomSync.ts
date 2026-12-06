@@ -907,6 +907,21 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         }
         return;
       }
+      // Queue changes are a Controller operation too. Without the same
+      // host-side check as playback, a Viewer could rewrite the queue (and the
+      // current item) on the host and have it relayed to every guest. Reject
+      // before the switch so the common relay block never sees it.
+      if (isHost && fromPeerId !== myId && msg.type === 'QUEUE_UPDATE') {
+        if (msg.senderId !== fromPeerId) return;
+        const senderKnown = participantsRef.current.some(
+          (p) => p.peerId === fromPeerId
+        );
+        const roomHasKnownGuests = participantsRef.current.some(
+          (p) => !p.isHost && p.peerId !== myId
+        );
+        if (!senderKnown && roomHasKnownGuests) return;
+        if (senderKnown && !hostAcceptsPlaybackFrom(fromPeerId)) return;
+      }
       // A guest must ignore a peer-to-peer PLAY/PAUSE/SEEK that did not come
       // from the host (old clients still broadcast directly).
       if (
