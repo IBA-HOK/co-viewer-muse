@@ -1721,7 +1721,16 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     // No host means no time authority and no more SYNC_PING corrections.
     remoteClockRef.current = null;
     resetDriftGuard(false);
-  }, [commitParticipants, myId, resetDriftGuard]);
+    // A guest cannot leave drive mode without the host. Reset it locally so
+    // the normal player is shown again; queue/current media are kept and the
+    // host restores drive mode via DRIVE_MODE after reconnecting.
+    if (!isHost) {
+      driveModeRef.current = false;
+      driveAudioOnlyRef.current = false;
+      setDriveModeState(false);
+      setDriveAudioOnlyState(false);
+    }
+  }, [commitParticipants, isHost, myId, resetDriftGuard]);
 
   const onGuestReady = useCallback(() => {
     broadcast({ type: 'REQUEST_STATE', senderId: myId ?? '' });
