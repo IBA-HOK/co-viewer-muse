@@ -14,6 +14,7 @@ import LocalFilePanel from './components/LocalFilePanel';
 import DriveModePanel from './components/DriveModePanel';
 import VolumeMixerPanel from './components/VolumeMixerPanel';
 import { computeUnreadChatCount } from './chatUnread';
+import { isImeConfirmingEnter } from './imeEnter';
 import { scheduleResumeRetries, type ResumeRetryScheduler } from './playbackResume';
 import {
   computeLocalMediaIntegrity,
@@ -1474,7 +1475,10 @@ export default function App() {
                   <input
                     value={joinInput}
                     onChange={(e) => setJoinInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleJoinByLink()}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' || isImeConfirmingEnter(e)) return;
+                      handleJoinByLink();
+                    }}
                     placeholder="招待URL または ルームID"
                     className="nothing-mono w-full border border-[var(--nothing-border)] bg-black px-2.5 py-1.5 text-sm text-[var(--nothing-text)] placeholder:text-[var(--nothing-text-faint)] outline-none focus:border-[var(--nothing-red)]"
                   />
