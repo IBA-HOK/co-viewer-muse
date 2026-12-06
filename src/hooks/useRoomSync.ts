@@ -1494,7 +1494,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       let nextCurrentId = currentIdRef.current;
       let nextCurrentTime = controllerRef.current?.getCurrentTime() ?? 0;
       if (currentIdRef.current === id) {
-        const replacement = nextQueue[idx - 1] ?? nextQueue[idx] ?? null;
+        const replacement = nextQueue[idx] ?? nextQueue[idx - 1] ?? null;
         nextCurrentId = replacement ? replacement.id : null;
         resetDriftGuard(!!replacement);
         if (replacement) {

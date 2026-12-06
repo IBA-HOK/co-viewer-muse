@@ -379,6 +379,56 @@ describe('useRoomSync · queue item switch starts at zero', () => {
     expect(lastQueueUpdate(broadcast)?.currentTime).toBe(0);
   });
 
+  it('advances to the next item when removing the current middle item', () => {
+    const controller = makeController();
+    const { result, broadcast } = mountHost(controller);
+    seedQueue(result, ['first000001', 'second00001', 'third000001']);
+    act(() => {
+      result.current.goToItem('youtube:second00001');
+    });
+    vi.mocked(controller.loadMedia).mockClear();
+    vi.mocked(controller.seekTo).mockClear();
+    vi.mocked(controller.play).mockClear();
+
+    act(() => {
+      result.current.removeFromQueue('youtube:second00001');
+    });
+
+    expect(controller.loadMedia).toHaveBeenCalledWith('third000001');
+    expect(controller.seekTo).toHaveBeenCalledWith(0);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(lastQueueUpdate(broadcast)).toMatchObject({
+      type: 'QUEUE_UPDATE',
+      currentId: 'youtube:third000001',
+      currentTime: 0,
+    });
+  });
+
+  it('falls back to the previous item when removing the last current item', () => {
+    const controller = makeController();
+    const { result, broadcast } = mountHost(controller);
+    seedQueue(result, ['first000001', 'second00001', 'third000001']);
+    act(() => {
+      result.current.goToItem('youtube:third000001');
+    });
+    vi.mocked(controller.loadMedia).mockClear();
+    vi.mocked(controller.seekTo).mockClear();
+    vi.mocked(controller.play).mockClear();
+
+    act(() => {
+      result.current.removeFromQueue('youtube:third000001');
+    });
+
+    expect(controller.loadMedia).toHaveBeenCalledWith('second00001');
+    expect(controller.seekTo).toHaveBeenCalledWith(0);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(lastQueueUpdate(broadcast)).toMatchObject({
+      type: 'QUEUE_UPDATE',
+      currentId: 'youtube:second00001',
+      currentTime: 0,
+    });
+  });
+
   it('loads and seeks to zero on the guest for a queue update', () => {
     const controller = makeController();
     const result = mountGuest(controller);
