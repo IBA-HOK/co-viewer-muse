@@ -642,7 +642,16 @@ export function Player(props: PlayerProps) {
   // ambient Glyph frame for VIEWER lock — video remains fully visible.
   // A transparent shield blocks iframe clicks, while reportLocalEvent also
   // rejects PLAY/PAUSE/SEEK from viewers (defence in depth).
-  const isViewerLocked = !!props.platform && !props.canControl && !props.driveMode;
+  // A local item that has not been bound yet has no playback surface to
+  // protect: the participant must be able to click the file picker to join the
+  // simultaneous playback. The shield returns once a local file is selected.
+  const localAwaitingSelection =
+    props.platform === 'local' && !props.localFileUrl;
+  const isViewerLocked =
+    !!props.platform &&
+    !props.canControl &&
+    !props.driveMode &&
+    !localAwaitingSelection;
 
   // Keep YouTubeInner / NiconicoInner at the same position in the tree in
   // both modes. React matches children by position and type, so moving the

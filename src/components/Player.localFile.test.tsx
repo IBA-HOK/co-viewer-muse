@@ -118,6 +118,21 @@ describe('Player · local file', () => {
     expect(screen.getByTestId('local-file-input')).toBeTruthy();
   });
 
+  it('lets a viewer select a local file before one is bound', () => {
+    const { onSelectLocalFile } = renderPlayer({
+      canControl: false,
+      localFileUrl: null,
+    });
+    // The viewer shield must not cover the file picker while the item is
+    // unselected, otherwise a Viewer can never join the playback.
+    expect(screen.queryByTestId('viewer-input-shield')).toBeNull();
+    const file = new File(['abc'], 'holiday.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByTestId('local-file-input'), {
+      target: { files: [file] },
+    });
+    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
+  });
+
   it('keeps the viewer shield over a local video', () => {
     renderPlayer({ canControl: false, localFileUrl: 'blob:selected' });
     expect(screen.getByTestId('viewer-input-shield')).toBeTruthy();
