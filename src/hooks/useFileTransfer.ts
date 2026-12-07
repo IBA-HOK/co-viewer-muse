@@ -238,8 +238,16 @@ export function useFileTransfer(
   const [prefetchStatus, setPrefetchStatus] = useState<FileTransferStatus>({
     phase: 'idle',
   });
+  /** Incremented on every host file-channel open to retry the reconcile. */
+  const [channelEpoch, setChannelEpoch] = useState(0);
 
   const outgoingRef = useRef<Map<string, OutgoingTransfer>>(new Map());
+  /**
+   * Host: peerId + videoId pairs the guest cancelled explicitly. A file
+   * channel reconnect must not silently resume these; only FILE_REQUEST or a
+   * queue change clears the suppression.
+   */
+  const suppressedOffersRef = useRef<Set<string>>(new Set());
   const incomingRef = useRef<Map<number, IncomingTransfer>>(new Map());
   const partialsRef = useRef<Map<string, PartialTransfer>>(new Map());
   /** Completed preview receivers whose URL is still used for playback. */
@@ -641,12 +649,17 @@ export function useFileTransfer(
                 (candidate) => candidate.transferId === data.transferId
               );
               if (!entry || entry.peerId !== peerId) break;
+              if (data.reason === 'user') {
+                suppressedOffersRef.current.add(`${peerId}:${entry.videoId}`);
+              }
               entry.cancelled = true;
               outgoingRef.current.delete(entry.key);
               break;
             }
             case 'FILE_REQUEST': {
               if (!currentOpts.peers.includes(peerId)) break;
+              // An explicit retry lifts the user-cancel suppression.
+              suppressedOffersRef.current.delete(`${peerId}:${data.videoId}`);
               const local = currentOpts.currentLocal;
               if (!local || local.videoId !== data.videoId) break;
               const preview = previewCacheRef.current;
@@ -1236,6 +1249,11 @@ export function useFileTransfer(
               previewFirst: entry.previewFirst,
             } satisfies FileControlMessage);
           }
+          // The close handler discards this peer's outgoing entries, so a
+          // reconnect leaves nothing for the loop above to re-offer. Retry the
+          // reconcile for the current queue item(s); offerToPeer deduplicates
+          // by transfer key, so another open sends nothing.
+          setChannelEpoch((epoch) => epoch + 1);
         } else {
           const request = pendingRequestRef.current;
           if (request) {
@@ -1276,6 +1294,38 @@ export function useFileTransfer(
     });
   }, [channel, enabled, cancelIncoming, removeReceiver, sendControl]);
 
+  // Host: a queue change invalidates the guest's explicit cancellation, so
+  // the next channel open may auto-offer again.
+  const previousQueueRef = useRef<{
+    currentVideoId?: string;
+    currentFile?: File;
+    prefetchVideoId?: string;
+    prefetchFile?: File;
+  } | null>(null);
+  useEffect(() => {
+    const previous = previousQueueRef.current;
+    if (
+      previous &&
+      (previous.currentVideoId !== currentLocal?.videoId ||
+        previous.currentFile !== currentLocal?.file ||
+        previous.prefetchVideoId !== prefetchLocal?.videoId ||
+        previous.prefetchFile !== prefetchLocal?.file)
+    ) {
+      suppressedOffersRef.current.clear();
+    }
+    previousQueueRef.current = {
+      currentVideoId: currentLocal?.videoId,
+      currentFile: currentLocal?.file,
+      prefetchVideoId: prefetchLocal?.videoId,
+      prefetchFile: prefetchLocal?.file,
+    };
+  }, [
+    currentLocal?.videoId,
+    currentLocal?.file,
+    prefetchLocal?.videoId,
+    prefetchLocal?.file,
+  ]);
+
   // Host: reconcile every desired transfer job. A queue change cancels any
   // in-flight distribution immediately, including a stale prefetch.
   useEffect(() => {
@@ -1283,6 +1333,8 @@ export function useFileTransfer(
     let cancelled = false;
     const current = optsRef.current.currentLocal;
     const prefetch = optsRef.current.prefetchLocal ?? null;
+    const isSuppressed = (peerId: string, videoId: string) =>
+      suppressedOffersRef.current.has(`${peerId}:${videoId}`);
     for (const entry of [...outgoingRef.current.values()]) {
       const wanted =
         (entry.purpose === 'playback' &&
@@ -1299,6 +1351,7 @@ export function useFileTransfer(
     if (prefetch && prefetch.videoId !== current?.videoId) {
       for (const peerId of peers) {
         if (peerId === myId) continue;
+        if (isSuppressed(peerId, prefetch.videoId)) continue;
         void offerToPeer(peerId, prefetch, {
           purpose: 'prefetch',
           rendition: 'full',
@@ -1327,6 +1380,7 @@ export function useFileTransfer(
           };
           for (const peerId of peers) {
             if (peerId === myId) continue;
+            if (isSuppressed(peerId, current.videoId)) continue;
             void offerToPeer(peerId, previewLocal, {
               purpose: 'playback',
               rendition: 'preview',
@@ -1334,6 +1388,7 @@ export function useFileTransfer(
           }
           for (const peerId of peers) {
             if (peerId === myId) continue;
+            if (isSuppressed(peerId, current.videoId)) continue;
             void offerToPeer(peerId, current, {
               purpose: 'playback',
               rendition: 'full',
@@ -1343,6 +1398,7 @@ export function useFileTransfer(
         } else {
           for (const peerId of peers) {
             if (peerId === myId) continue;
+            if (isSuppressed(peerId, current.videoId)) continue;
             void offerToPeer(peerId, current, {
               purpose: 'playback',
               rendition: 'full',
@@ -1361,6 +1417,7 @@ export function useFileTransfer(
     enabled,
     isHost,
     channel,
+    channelEpoch,
     currentLocal?.videoId,
     currentLocal?.file,
     currentLocal?.meta,

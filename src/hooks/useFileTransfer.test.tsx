@@ -95,6 +95,73 @@ function createChannelPair(): {
   };
 }
 
+/**
+ * Like createChannelPair, but the hooks' `open()` calls never connect on their
+ * own; a test explicitly emits open/close so a reconnect can be replayed.
+ */
+function createManualChannelPair(): {
+  host: FakeChannel;
+  guest: FakeChannel;
+  connect: () => void;
+  emitData: (side: 'host' | 'guest', peerId: string, data: unknown) => void;
+} {
+  const listeners = { host: new Set<Listener>(), guest: new Set<Listener>() };
+  const delivered: unknown[] = [];
+  const sent: Array<{ peerId: string; data: unknown }> = [];
+  const emit = (side: 'host' | 'guest', event: Parameters<Listener>[0]) => {
+    for (const listener of [...listeners[side]]) listener(event);
+  };
+  let connected = false;
+  const make = (side: 'host' | 'guest'): FakeChannel => {
+    const other = side === 'host' ? 'guest' : 'host';
+    const peerId = side === 'host' ? 'guest-1' : 'host-1';
+    const senderId = side === 'host' ? 'host-1' : 'guest-1';
+    return {
+      connected,
+      delivered,
+      sent,
+      open() {
+        // The test drives connect() explicitly.
+      },
+      send(peerId: string, data: unknown) {
+        if (!connected) return false;
+        delivered.push(data);
+        sent.push({ peerId, data });
+        for (const listener of [...listeners[other]]) {
+          listener({ kind: 'data', peerId: senderId, data });
+        }
+        return true;
+      },
+      close() {
+        connected = false;
+        emit(side, { kind: 'close', peerId });
+      },
+      isOpen() {
+        return connected;
+      },
+      bufferedAmount() {
+        return 0;
+      },
+      subscribe(callback: Listener) {
+        listeners[side].add(callback);
+        return () => listeners[side].delete(callback);
+      },
+    };
+  };
+  return {
+    host: make('host'),
+    guest: make('guest'),
+    connect: () => {
+      connected = true;
+      emit('host', { kind: 'open', peerId: 'guest-1' });
+      emit('guest', { kind: 'open', peerId: 'host-1' });
+    },
+    emitData: (side, peerId, data) => {
+      emit(side, { kind: 'data', peerId, data });
+    },
+  };
+}
+
 async function makeLocalFile(): Promise<{
   file: File;
   meta: LocalMediaMeta;
@@ -413,6 +480,260 @@ describe('useFileTransfer', () => {
     ).toHaveLength(0);
 
     act(() => host.unmount());
+  }, 15000);
+
+  it('re-offers the current local file once the file channel reconnects', async () => {
+    const { file, meta } = await makeLocalFile();
+    const currentLocal: CurrentLocalFile = {
+      videoId: 'local-abcdefgh',
+      file,
+      meta,
+    };
+    const channels = createManualChannelPair();
+    const host = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: true,
+        myId: 'host-1',
+        hostPeerId: 'host-1',
+        peers: ['guest-1'],
+        currentLocal,
+        activeVideoId: null,
+        hasLocalFile: () => false,
+        channel: channels.host,
+        onFileReceived: vi.fn(),
+        createPreview: async () => null,
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const offers = () =>
+      channels.host.sent.filter(
+        (message) =>
+          message.peerId === 'guest-1' &&
+          (message.data as { type?: string }).type === 'FILE_OFFER'
+      );
+
+    act(() => channels.connect());
+    await waitFor(() => expect(offers()).toHaveLength(1));
+    const firstTransferId = (offers()[0].data as { transferId: number })
+      .transferId;
+
+    // Both ends observe the close: the host drops its entry and the guest
+    // keeps whatever it already received.
+    act(() => {
+      channels.host.close();
+      channels.guest.close();
+    });
+    channels.host.sent.length = 0;
+
+    act(() => channels.connect());
+    await waitFor(() => expect(offers()).toHaveLength(1));
+    expect((offers()[0].data as { transferId: number }).transferId).not.toBe(
+      firstTransferId
+    );
+
+    // A duplicate open must not resend the same offer.
+    act(() => channels.connect());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(offers()).toHaveLength(1);
+
+    act(() => {
+      host.unmount();
+      guest.unmount();
+    });
+  }, 15000);
+
+  it('resumes a re-offer from the bytes the guest kept across close', async () => {
+    const { file, meta } = await makeLocalFile();
+    const currentLocal: CurrentLocalFile = {
+      videoId: 'local-abcdefgh',
+      file,
+      meta,
+    };
+    const channels = createManualChannelPair();
+    const host = renderHook(
+      (props: { currentLocal: CurrentLocalFile | null }) =>
+        useFileTransfer({
+          enabled: true,
+          isHost: true,
+          myId: 'host-1',
+          hostPeerId: 'host-1',
+          peers: ['guest-1'],
+          currentLocal: props.currentLocal,
+          activeVideoId: null,
+          hasLocalFile: () => false,
+          channel: channels.host,
+          onFileReceived: vi.fn(),
+          createPreview: async () => null,
+          maxBytes: 1024 * 1024,
+        }),
+      { initialProps: { currentLocal: null } }
+    );
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+
+    act(() => channels.connect());
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const firstChunk = bytes.buffer.slice(0, 16384);
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 77,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+      });
+    });
+    act(() => {
+      channels.host.send('guest-1', encodeChunkFrame(77, 0, firstChunk));
+    });
+    await waitFor(() => {
+      const status = guest.result.current.status;
+      expect(status.phase).toBe('transferring');
+      if (status.phase === 'transferring') {
+        expect(status.receivedBytes).toBe(firstChunk.byteLength);
+      }
+    });
+
+    act(() => {
+      channels.host.close();
+      channels.guest.close();
+    });
+    act(() => host.rerender({ currentLocal }));
+    channels.guest.sent.length = 0;
+
+    act(() => channels.connect());
+    await waitFor(() => {
+      expect(
+        channels.guest.sent.some(
+          (message) =>
+            message.peerId === 'host-1' &&
+            (message.data as { type?: string }).type === 'FILE_ACCEPT' &&
+            (message.data as { offset?: number }).offset ===
+              firstChunk.byteLength
+        )
+      ).toBe(true);
+    });
+
+    act(() => {
+      host.unmount();
+      guest.unmount();
+    });
+  }, 15000);
+
+  it('does not auto-offer a user-cancelled item until the guest retries', async () => {
+    const { file, meta } = await makeLocalFile();
+    const currentLocal: CurrentLocalFile = {
+      videoId: 'local-abcdefgh',
+      file,
+      meta,
+    };
+    const channels = createManualChannelPair();
+    const host = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: true,
+        myId: 'host-1',
+        hostPeerId: 'host-1',
+        peers: ['guest-1'],
+        currentLocal,
+        activeVideoId: null,
+        hasLocalFile: () => false,
+        channel: channels.host,
+        onFileReceived: vi.fn(),
+        createPreview: async () => null,
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const offers = () =>
+      channels.host.sent.filter(
+        (message) =>
+          message.peerId === 'guest-1' &&
+          (message.data as { type?: string }).type === 'FILE_OFFER'
+      );
+
+    act(() => channels.connect());
+    await waitFor(() => expect(offers()).toHaveLength(1));
+    const transferId = (offers()[0].data as { transferId: number })
+      .transferId;
+
+    act(() => {
+      channels.emitData('host', 'guest-1', {
+        type: 'FILE_CANCEL',
+        transferId,
+        reason: 'user',
+      });
+    });
+    act(() => {
+      channels.host.close();
+      channels.guest.close();
+    });
+    channels.host.sent.length = 0;
+
+    act(() => channels.connect());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(offers()).toHaveLength(0);
+
+    act(() => {
+      channels.emitData('host', 'guest-1', {
+        type: 'FILE_REQUEST',
+        videoId: 'local-abcdefgh',
+      });
+    });
+    await waitFor(() => expect(offers()).toHaveLength(1));
+
+    act(() => {
+      host.unmount();
+      guest.unmount();
+    });
   }, 15000);
 
   it('exposes the dedicated label for the PeerJS channel', () => {
