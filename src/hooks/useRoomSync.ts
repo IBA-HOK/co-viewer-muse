@@ -1153,13 +1153,24 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         }
         case 'REQUEST_STATE': {
           if (!isHost) break;
+          // Only the transport peer that actually sent the request may ask for
+          // its own state. Without this check any connected peer could claim
+          // another (or a nonexistent) senderId and make the host queue state
+          // messages for it. The requester must also be a current participant:
+          // a peer that has left or has not joined yet must not receive state.
+          if (msg.senderId !== fromPeerId) break;
+          if (
+            !participantsRef.current.some((p) => p.peerId === fromPeerId)
+          ) {
+            break;
+          }
           // A reconnecting guest keeps the same peerId, so onGuestJoined's
           // dedupe skips it and no PARTICIPANTS broadcast reaches it. Replay
           // the room state directly so the guest recovers the full list, VC
           // and drive mode without waiting for the next membership change.
-          sendRoomStateTo(msg.senderId);
+          sendRoomStateTo(fromPeerId);
           if (currentMediaRef.current) {
-            sendTo(msg.senderId, {
+            sendTo(fromPeerId, {
               type: 'STATE_SNAPSHOT',
               platform: currentMediaRef.current.platform,
               videoId: currentMediaRef.current.videoId,

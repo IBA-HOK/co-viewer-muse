@@ -1178,6 +1178,85 @@ describe('useRoomSync · REQUEST_STATE reconnect recovery', () => {
     expect(peerIds).toEqual(['guest-1', 'host-1', 'peer-a', 'peer-b']);
   });
 
+  it('answers a verified participant request on the transport peer', () => {
+    const { result, sendTo } = mountHost(makeController());
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Guest');
+    });
+    seedQueue(result, ['abc123def45']);
+    sendTo.mockClear();
+
+    act(() => {
+      result.current.handleIncoming(
+        { type: 'REQUEST_STATE', senderId: 'guest-1' },
+        'guest-1'
+      );
+    });
+
+    const messages = messagesTo(sendTo, 'guest-1');
+    expect(messages.some((m) => m.type === 'PARTICIPANTS')).toBe(true);
+    expect(messages.some((m) => m.type === 'STATE_SNAPSHOT')).toBe(true);
+    expect(sendTo.mock.calls.every((call) => call[0] === 'guest-1')).toBe(true);
+  });
+
+  it('rejects a request whose claimed sender differs from the transport peer', () => {
+    const controller = makeController();
+    const { result, broadcast, sendTo } = mountHost(controller);
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Guest');
+    });
+    seedQueue(result, ['abc123def45']);
+    sendTo.mockClear();
+    broadcast.mockClear();
+    vi.mocked(controller.loadMedia).mockClear();
+    vi.mocked(controller.play).mockClear();
+    vi.mocked(controller.pause).mockClear();
+    vi.mocked(controller.seekTo).mockClear();
+    const beforeQueue = result.current.queue;
+    const beforeCurrentId = result.current.currentId;
+    const beforePlaying = result.current.isPlaying;
+
+    act(() => {
+      result.current.handleIncoming(
+        { type: 'REQUEST_STATE', senderId: 'stranger-1' },
+        'guest-1'
+      );
+    });
+
+    expect(sendTo).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(result.current.queue).toBe(beforeQueue);
+    expect(result.current.currentId).toBe(beforeCurrentId);
+    expect(result.current.isPlaying).toBe(beforePlaying);
+    expect(controller.loadMedia).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+    expect(controller.seekTo).not.toHaveBeenCalled();
+  });
+
+  it('rejects a request from a peer that is not in the participant list', () => {
+    const { result, broadcast, sendTo } = mountHost(makeController());
+    act(() => {
+      result.current.onGuestJoined('guest-1', 'Guest');
+    });
+    seedQueue(result, ['abc123def45']);
+    sendTo.mockClear();
+    broadcast.mockClear();
+
+    act(() => {
+      result.current.handleIncoming(
+        { type: 'REQUEST_STATE', senderId: 'stranger-1' },
+        'stranger-1'
+      );
+    });
+
+    expect(sendTo).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(
+      result.current.participants.some((p) => p.peerId === 'stranger-1')
+    ).toBe(false);
+  });
+
   it('ignores REQUEST_STATE on a guest', () => {
     const sendTo = vi.fn();
     const { result } = renderHook(() =>
