@@ -723,6 +723,144 @@ describe('usePeer · labelled file channel', () => {
   });
 });
 
+describe('usePeer · file channel connect timeout', () => {
+  beforeEach(() => {
+    peerMock.MockPeer.instances.length = 0;
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('abandons a file connection that never opens and notifies close once', () => {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+
+    const events: unknown[] = [];
+    act(() => {
+      result.current.fileChannel.subscribe((event) => events.push(event));
+    });
+
+    act(() => result.current.fileChannel.open('guest-1'));
+    const fileConn = peer.connections[1];
+    expect(result.current.fileChannel.isOpen('guest-1')).toBe(false);
+
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1));
+    expect(fileConn.close).not.toHaveBeenCalled();
+    expect(result.current.fileChannel.isOpen('guest-1')).toBe(false);
+
+    act(() => vi.advanceTimersByTime(1));
+    expect(fileConn.close).toHaveBeenCalledTimes(1);
+    expect(events.filter((e) => (e as { kind: string }).kind === 'close')).toEqual([
+      { kind: 'close', peerId: 'guest-1' },
+    ]);
+  });
+
+  it('creates a fresh connection when open() is retried after the timeout', () => {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+
+    act(() => result.current.fileChannel.open('guest-1'));
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS));
+    const callsBeforeRetry = peer.connect.mock.calls.length;
+
+    act(() => result.current.fileChannel.open('guest-1'));
+
+    expect(peer.connect.mock.calls.length).toBe(callsBeforeRetry + 1);
+    expect(peer.connect).toHaveBeenLastCalledWith('guest-1', {
+      label: FILE_CHANNEL_LABEL,
+      reliable: true,
+    });
+    expect(peer.connections).toHaveLength(3);
+  });
+
+  it('keeps a file connection that opened before the deadline', () => {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+
+    act(() => result.current.fileChannel.open('guest-1'));
+    const fileConn = peer.connections[1];
+
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS / 2));
+    act(() => openConn(fileConn));
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS));
+
+    expect(fileConn.close).not.toHaveBeenCalled();
+    expect(result.current.fileChannel.isOpen('guest-1')).toBe(true);
+    expect(result.current.fileChannel.send('guest-1', makeMsg(1))).toBe(true);
+  });
+
+  it('ignores a late close/error from an abandoned file connection', () => {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+
+    const events: unknown[] = [];
+    act(() => {
+      result.current.fileChannel.subscribe((event) => events.push(event));
+    });
+
+    act(() => result.current.fileChannel.open('guest-1'));
+    const fileConn = peer.connections[1];
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS));
+
+    act(() => {
+      fileConn.emit('close');
+      fileConn.emit('error', new Error('late'));
+    });
+
+    expect(events.filter((e) => (e as { kind: string }).kind === 'close')).toHaveLength(1);
+  });
+
+  it('does not change host guest state when an unopened file connection times out', () => {
+    const opts = makeOptions(null);
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'host-1'));
+
+    const syncConn = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', syncConn));
+    act(() => openConn(syncConn));
+
+    const events: unknown[] = [];
+    act(() => {
+      result.current.fileChannel.subscribe((event) => events.push(event));
+    });
+
+    const fileConn = new peerMock.MockDataConnection('guest-1', {
+      label: FILE_CHANNEL_LABEL,
+    });
+    act(() => peer.emit('connection', fileConn));
+    act(() => vi.advanceTimersByTime(CONNECT_TIMEOUT_MS));
+
+    expect(fileConn.close).toHaveBeenCalledTimes(1);
+    expect(opts.onGuestDisconnected).not.toHaveBeenCalled();
+    expect(opts.onGuestConnected).toHaveBeenCalledTimes(1);
+
+    const msg = makeMsg(9);
+    act(() => result.current.broadcast(msg));
+    expect(syncConn.send).toHaveBeenCalledWith(msg);
+    expect(events).toContainEqual({ kind: 'close', peerId: 'guest-1' });
+  });
+});
+
 describe('usePeer · guest metadata name', () => {
   beforeEach(() => {
     peerMock.MockPeer.instances.length = 0;

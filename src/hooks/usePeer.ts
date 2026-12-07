@@ -78,6 +78,8 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
   const guestConnsRef = useRef<Map<string, DataConnection>>(new Map());
   /** Dedicated file DataConnections, keyed by peer — never mixed with sync conns. */
   const fileConnsRef = useRef<Map<string, DataConnection>>(new Map());
+  /** Connect deadlines for file-only connections that have not opened yet. */
+  const fileConnectTimersRef = useRef<Map<string, number>>(new Map());
   const fileSubscribersRef = useRef<
     Set<(event: TransportFileChannelEvent) => void>
   >(new Set());
@@ -242,6 +244,43 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
     }
   }, []);
 
+  const clearFileConnectTimer = useCallback((peerId: string) => {
+    const timer = fileConnectTimersRef.current.get(peerId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      fileConnectTimersRef.current.delete(peerId);
+    }
+  }, []);
+
+  /**
+   * File-channel equivalent of armHostConnectTimer: PeerJS does not guarantee
+   * open/close/error when ICE fails, so abandon a file connection that never
+   * opens. Keeping it in the map would make every later open() a no-op.
+   */
+  const armFileConnectTimer = useCallback(
+    (conn: DataConnection) => {
+      clearFileConnectTimer(conn.peer);
+      if (conn.open) return;
+      let timer: number;
+      timer = window.setTimeout(() => {
+        // A newer file connection for this peer owns the timer slot now.
+        if (fileConnectTimersRef.current.get(conn.peer) !== timer) return;
+        fileConnectTimersRef.current.delete(conn.peer);
+        if (fileConnsRef.current.get(conn.peer) !== conn || conn.open) return;
+        // Remove state before close so the close handler cannot notify twice.
+        fileConnsRef.current.delete(conn.peer);
+        emitFileEvent({ kind: 'close', peerId: conn.peer });
+        try {
+          conn.close();
+        } catch {
+          /* noop */
+        }
+      }, CONNECT_TIMEOUT_MS);
+      fileConnectTimersRef.current.set(conn.peer, timer);
+    },
+    [clearFileConnectTimer, emitFileEvent]
+  );
+
   /**
    * Wire a file-only DataConnection. It never touches the main connection
    * registries, so a file offer can never replace the room's sync channel.
@@ -251,21 +290,27 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       const isCurrentFileConn = (): boolean =>
         fileConnsRef.current.get(conn.peer) === conn;
 
+      // Registration arms the deadline when the connection is not open yet.
+      armFileConnectTimer(conn);
+
       conn.on('data', (data) => {
         if (!isCurrentFileConn()) return;
         emitFileEvent({ kind: 'data', peerId: conn.peer, data });
       });
       conn.on('open', () => {
         if (!isCurrentFileConn()) return;
+        clearFileConnectTimer(conn.peer);
         emitFileEvent({ kind: 'open', peerId: conn.peer });
       });
       conn.on('close', () => {
         if (!isCurrentFileConn()) return;
+        clearFileConnectTimer(conn.peer);
         fileConnsRef.current.delete(conn.peer);
         emitFileEvent({ kind: 'close', peerId: conn.peer });
       });
       conn.on('error', () => {
         if (!isCurrentFileConn()) return;
+        clearFileConnectTimer(conn.peer);
         fileConnsRef.current.delete(conn.peer);
         emitFileEvent({ kind: 'close', peerId: conn.peer });
         try {
@@ -275,12 +320,14 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
         }
       });
     },
-    [emitFileEvent]
+    [armFileConnectTimer, clearFileConnectTimer, emitFileEvent]
   );
 
   const acceptFileConn = useCallback(
     (conn: DataConnection) => {
       const previous = fileConnsRef.current.get(conn.peer);
+      // The replacement owns the peer's deadline; the old one must not fire.
+      clearFileConnectTimer(conn.peer);
       fileConnsRef.current.set(conn.peer, conn);
       wireFileConn(conn);
       if (previous && previous !== conn) {
@@ -292,7 +339,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
         }
       }
     },
-    [wireFileConn]
+    [clearFileConnectTimer, wireFileConn]
   );
 
   const openFileChannel = useCallback(
@@ -301,6 +348,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       if (!peer) return;
       const existing = fileConnsRef.current.get(peerId);
       if (existing) return;
+      clearFileConnectTimer(peerId);
       const conn = peer.connect(peerId, {
         label: FILE_CHANNEL_LABEL,
         reliable: true,
@@ -308,7 +356,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       fileConnsRef.current.set(peerId, conn);
       wireFileConn(conn);
     },
-    [wireFileConn]
+    [clearFileConnectTimer, wireFileConn]
   );
 
   const sendFileData = useCallback((peerId: string, data: unknown): boolean => {
@@ -324,6 +372,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
   }, []);
 
   const closeFileChannel = useCallback((peerId: string) => {
+    clearFileConnectTimer(peerId);
     const conn = fileConnsRef.current.get(peerId);
     if (!conn) return;
     // Delete before closing so the close event is ignored by the identity guard.
@@ -333,7 +382,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
     } catch {
       /* noop */
     }
-  }, []);
+  }, [clearFileConnectTimer]);
 
   const isFileChannelOpen = useCallback(
     (peerId: string) => !!fileConnsRef.current.get(peerId)?.open,
@@ -657,6 +706,8 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       clearConnectTimer();
       hostConnectTimersRef.current.forEach((timer) => window.clearTimeout(timer));
       hostConnectTimersRef.current.clear();
+      fileConnectTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+      fileConnectTimersRef.current.clear();
       peerRef.current?.destroy();
       peerRef.current = null;
       hostConnRef.current = null;
