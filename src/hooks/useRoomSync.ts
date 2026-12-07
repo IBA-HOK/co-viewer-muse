@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import {
+  MAX_CHAT_NAME_LENGTH,
   SYNC_DRIFT_THRESHOLD,
   SYNC_PING_INTERVAL,
   type ChatMessage,
@@ -1982,7 +1983,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       if (!trimmed) return;
       const timestamp = Date.now();
       const id = `${myId}-${timestamp}-${Math.random().toString(36).slice(2, 8)}`;
-      const name = getConfirmedSelfName();
+      const name = getConfirmedSelfName().slice(0, MAX_CHAT_NAME_LENGTH);
       broadcast({
         type: 'CHAT_MESSAGE',
         peerId: myId ?? '',
@@ -2007,7 +2008,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const setMyNickname = useCallback(
     (name: string): boolean => {
-      const trimmed = name.trim();
+      const trimmed = name.trim().slice(0, MAX_CHAT_NAME_LENGTH);
       if (!trimmed) return false;
       if (!isHost) {
         // On a guest this is only a rename request. The host validates it

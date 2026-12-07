@@ -34,6 +34,7 @@ import {
 import JoinModal from './components/JoinModal';
 import InviteQRModal from './components/InviteQRModal';
 import {
+  MAX_CHAT_NAME_LENGTH,
   parseMediaInput,
   type LocalMediaMeta,
   type Role,
@@ -90,8 +91,8 @@ export default function App() {
   const [nickname, setNickname] = useState<string>(
     () => {
       try {
-        const saved = localStorage.getItem('co-viewer:nickname');
-        if (saved && saved.trim()) return saved;
+        const saved = localStorage.getItem('co-viewer:nickname')?.trim();
+        if (saved) return saved.slice(0, MAX_CHAT_NAME_LENGTH);
       } catch {
       }
       return `Guest-${Math.random().toString(36).slice(2, 6)}`;

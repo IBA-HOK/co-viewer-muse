@@ -414,7 +414,8 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
       return (
         typeof value.peerId === 'string' &&
         typeof value.name === 'string' &&
-        typeof value.senderId === 'string'
+        typeof value.senderId === 'string' &&
+        value.name.length <= MAX_CHAT_NAME_LENGTH
       );
     case 'VC_STATE':
       return (
