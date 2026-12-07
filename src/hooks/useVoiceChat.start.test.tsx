@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import type { MediaConnection } from 'peerjs';
 import { useVoiceChat } from './useVoiceChat';
 import type { UsePeerResult } from './usePeer';
 import type { UseRoomSyncResult } from './useRoomSync';
@@ -57,15 +58,93 @@ function makeRoomSync(broadcastVcPeer = vi.fn(), setVcActive = vi.fn()): UseRoom
   } as unknown as UseRoomSyncResult;
 }
 
+class FakeAudioNode {
+  connect = vi.fn();
+  disconnect = vi.fn();
+}
+
+let createdNodes: {
+  sources: FakeAudioNode[];
+  analysers: FakeAudioNode[];
+  gains: FakeAudioNode[];
+  contexts: FakeAudioContext[];
+};
+
+function resetCreatedNodes() {
+  createdNodes = { sources: [], analysers: [], gains: [], contexts: [] };
+}
+
+class FakeAudioContext {
+  state = 'running';
+  destination = {};
+  resume = vi.fn(() => Promise.resolve());
+  close = vi.fn(() => Promise.resolve());
+  constructor() {
+    createdNodes.contexts.push(this);
+  }
+  createGain() {
+    const node = Object.assign(new FakeAudioNode(), { gain: { value: 1 } });
+    createdNodes.gains.push(node);
+    return node;
+  }
+  createMediaStreamSource() {
+    const node = new FakeAudioNode();
+    createdNodes.sources.push(node);
+    return node;
+  }
+  createMediaStreamDestination() {
+    return Object.assign(new FakeAudioNode(), {
+      stream: {
+        getTracks: () => [],
+        getAudioTracks: () => [],
+      },
+    });
+  }
+  createAnalyser() {
+    const node = Object.assign(new FakeAudioNode(), {
+      fftSize: 256,
+      getByteTimeDomainData: vi.fn((buf: Uint8Array) => buf.fill(128)),
+    });
+    createdNodes.analysers.push(node);
+    return node;
+  }
+}
+
+function makeCall(peerId: string) {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const emit = (event: string, ...args: unknown[]) => {
+    listeners.get(event)?.forEach((fn) => fn(...args));
+  };
+  const call = {
+    peer: peerId,
+    answer: vi.fn(),
+    close: vi.fn(() => emit('close')),
+    on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(fn);
+      return call;
+    }),
+    off: vi.fn(),
+  };
+  return { call: call as unknown as MediaConnection, emit };
+}
+
 describe('useVoiceChat start cancellation', () => {
   const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
 
   beforeEach(() => {
     vi.useFakeTimers();
+    resetCreatedNodes();
+    vi.stubGlobal('AudioContext', FakeAudioContext as unknown as typeof AudioContext);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     if (originalMediaDevices) {
       Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
     } else {
@@ -151,5 +230,47 @@ describe('useVoiceChat start cancellation', () => {
       await d.promise;
       await Promise.resolve();
     });
+  });
+
+  it('disconnects remote analyser nodes and closes the AudioContext on unmount', async () => {
+    stubGetUserMedia(() => Promise.resolve(makeStream([makeTrack()])));
+    const peer = makePeer();
+    let handler: ((call: MediaConnection) => void) | null = null;
+    peer.onCall = vi.fn((cb: (call: MediaConnection) => void) => {
+      handler = cb;
+    });
+    const roomSync = makeRoomSync();
+    roomSync.vcActive = true;
+    roomSync.vcPeers = new Set(['guest-1']);
+
+    const { result, unmount } = renderHook(() =>
+      useVoiceChat({ peer, roomSync, isHost: true, myId: 'host-peer' })
+    );
+    await act(async () => {
+      await result.current.hostStart();
+    });
+    expect(result.current.inVc).toBe(true);
+
+    const guest = makeCall('guest-1');
+    act(() => {
+      handler!(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+    expect(createdNodes.sources).toHaveLength(2);
+    const remoteSource = createdNodes.sources[1];
+    const remoteAnalyser = createdNodes.analysers[1];
+    const remoteGain = createdNodes.gains[1];
+    const ctx = createdNodes.contexts[0];
+
+    act(() => {
+      unmount();
+    });
+
+    expect(remoteSource.disconnect).toHaveBeenCalled();
+    expect(remoteAnalyser.disconnect).toHaveBeenCalled();
+    expect(remoteGain.disconnect).toHaveBeenCalled();
+    expect(ctx.close).toHaveBeenCalled();
   });
 });

@@ -21,16 +21,37 @@ class FakeAudioNode {
   disconnect = vi.fn();
 }
 
+const createdNodes = {
+  sources: [] as FakeAudioNode[],
+  analysers: [] as FakeAudioNode[],
+  gains: [] as FakeAudioNode[],
+  contexts: [] as FakeAudioContext[],
+};
+
+function resetCreatedNodes() {
+  createdNodes.sources = [];
+  createdNodes.analysers = [];
+  createdNodes.gains = [];
+  createdNodes.contexts = [];
+}
+
 class FakeAudioContext {
   state = 'running';
   destination = {};
   resume = vi.fn(() => Promise.resolve());
   close = vi.fn(() => Promise.resolve());
+  constructor() {
+    createdNodes.contexts.push(this);
+  }
   createGain() {
-    return Object.assign(new FakeAudioNode(), { gain: { value: 1 } });
+    const node = Object.assign(new FakeAudioNode(), { gain: { value: 1 } });
+    createdNodes.gains.push(node);
+    return node;
   }
   createMediaStreamSource() {
-    return new FakeAudioNode();
+    const node = new FakeAudioNode();
+    createdNodes.sources.push(node);
+    return node;
   }
   createMediaStreamDestination() {
     return Object.assign(new FakeAudioNode(), {
@@ -41,10 +62,12 @@ class FakeAudioContext {
     });
   }
   createAnalyser() {
-    return Object.assign(new FakeAudioNode(), {
+    const node = Object.assign(new FakeAudioNode(), {
       fftSize: 256,
       getByteTimeDomainData: vi.fn((buf: Uint8Array) => buf.fill(128)),
     });
+    createdNodes.analysers.push(node);
+    return node;
   }
 }
 
@@ -91,7 +114,7 @@ function makeRoomSync(vcPeers: Set<string>): UseRoomSyncResult {
   } as unknown as UseRoomSyncResult;
 }
 
-function makeCall(peerId: string) {
+function makeCall(peerId: string, opts: { emitClose?: boolean } = {}) {
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const emit = (event: string, ...args: unknown[]) => {
     listeners.get(event)?.forEach((fn) => fn(...args));
@@ -99,7 +122,9 @@ function makeCall(peerId: string) {
   const call = {
     peer: peerId,
     answer: vi.fn(),
-    close: vi.fn(() => emit('close')),
+    close: vi.fn(() => {
+      if (opts.emitClose !== false) emit('close');
+    }),
     on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
       let set = listeners.get(event);
       if (!set) {
@@ -179,6 +204,7 @@ async function startVc(
 
 describe('useVoiceChat incoming media call validation', () => {
   beforeEach(() => {
+    resetCreatedNodes();
     vi.useFakeTimers();
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -302,5 +328,113 @@ describe('useVoiceChat incoming media call validation', () => {
       vi.advanceTimersByTime(5000);
     });
     expect(host.close).not.toHaveBeenCalled();
+  });
+
+  it('disconnects every remote analyser node on leave even when close arrives later', async () => {
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['guest-1']),
+    });
+    await startVc(result, true);
+
+    // Leave closes the connection but its async 'close' event never reaches
+    // handleConnectionEnded in this scenario.
+    const guest = makeCall('guest-1', { emitClose: false });
+    act(() => {
+      receive(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+    expect(result.current.remoteStreams['guest-1']).toBeDefined();
+    expect(createdNodes.sources).toHaveLength(2);
+    expect(createdNodes.analysers).toHaveLength(2);
+    expect(createdNodes.gains).toHaveLength(2);
+
+    act(() => {
+      result.current.leave();
+    });
+
+    expect(result.current.inVc).toBe(false);
+    expect(result.current.audioLevels).toEqual({});
+    createdNodes.sources.forEach((node) => expect(node.disconnect).toHaveBeenCalled());
+    createdNodes.analysers.forEach((node) => expect(node.disconnect).toHaveBeenCalled());
+    createdNodes.gains.forEach((node) => expect(node.disconnect).toHaveBeenCalled());
+    expect(createdNodes.contexts[0].close).toHaveBeenCalled();
+  });
+
+  it('does not publish levels for a peer from the previous VC session', async () => {
+    const { result, receive, rerender } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['guest-1']),
+    });
+    await startVc(result, true);
+
+    const oldGuest = makeCall('guest-1');
+    act(() => {
+      receive(oldGuest.call);
+    });
+    act(() => {
+      oldGuest.emit('stream', makeStream([makeTrack()]));
+    });
+
+    act(() => {
+      result.current.leave();
+    });
+    expect(result.current.audioLevels['guest-1']).toBeUndefined();
+
+    await act(async () => {
+      rerender(new Set(['guest-2']));
+      await Promise.resolve();
+    });
+    await startVc(result, true);
+
+    const newGuest = makeCall('guest-2');
+    act(() => {
+      receive(newGuest.call);
+    });
+    act(() => {
+      newGuest.emit('stream', makeStream([makeTrack()]));
+    });
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    expect(result.current.audioLevels['guest-2']).toBe(0);
+    expect(result.current.audioLevels['guest-1']).toBeUndefined();
+  });
+
+  it('still releases remote analyser nodes when a peer closes its call', async () => {
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['guest-1']),
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('guest-1');
+    act(() => {
+      receive(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+    const remoteSource = createdNodes.sources[1];
+    const remoteAnalyser = createdNodes.analysers[1];
+    const remoteGain = createdNodes.gains[1];
+
+    act(() => {
+      guest.emit('close');
+    });
+
+    expect(result.current.remoteStreams['guest-1']).toBeUndefined();
+    expect(remoteSource.disconnect).toHaveBeenCalled();
+    expect(remoteAnalyser.disconnect).toHaveBeenCalled();
+    expect(remoteGain.disconnect).toHaveBeenCalled();
   });
 });

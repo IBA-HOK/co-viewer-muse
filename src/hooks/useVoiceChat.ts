@@ -181,6 +181,28 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     fallbackAudioRef.current.clear();
   }, []);
 
+  /** Disconnect and drop every remote analysis node. */
+  const releaseAllRemoteAnalysers = useCallback(() => {
+    remoteAnalysersRef.current.forEach((entry) => {
+      try {
+        entry.source.disconnect();
+      } catch {
+        /* noop */
+      }
+      try {
+        entry.analyser.disconnect();
+      } catch {
+        /* noop */
+      }
+      try {
+        entry.gain.disconnect();
+      } catch {
+        /* noop */
+      }
+    });
+    remoteAnalysersRef.current.clear();
+  }, []);
+
   const removeRemoteStream = useCallback((peerId: string) => {
     const entry = remoteAnalysersRef.current.get(peerId);
     if (entry) {
@@ -692,6 +714,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     startingPromiseRef.current = null;
     setStarting(false);
     stopMeter();
+    releaseAllRemoteAnalysers();
     clearPendingCalls();
     connectionsRef.current.forEach((call) => call.close());
     connectionsRef.current.clear();
@@ -721,8 +744,16 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     } catch {
       /* noop */
     }
+    try {
+      masterGainRef.current?.disconnect();
+    } catch {
+      /* noop */
+    }
+    sourceNodeRef.current = null;
+    destinationRef.current = null;
     rnnoiseNodeRef.current = null;
     localAnalyserRef.current = null;
+    masterGainRef.current = null;
     audioCtxRef.current?.close().catch(() => undefined);
     audioCtxRef.current = null;
     localStreamRef.current = null;
@@ -731,7 +762,13 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     setMuted(false);
     mutedRef.current = false;
     broadcastVcPeer(false);
-  }, [stopMeter, clearPendingCalls, broadcastVcPeer, releaseAllFallbackAudio]);
+  }, [
+    stopMeter,
+    releaseAllRemoteAnalysers,
+    clearPendingCalls,
+    broadcastVcPeer,
+    releaseAllFallbackAudio,
+  ]);
 
   const hostStart = useCallback(async () => {
     if (!isHost) return;
@@ -913,10 +950,11 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       connectionsRef.current.forEach((c) => c.close());
       connectionsRef.current.clear();
       releaseAllFallbackAudio();
+      releaseAllRemoteAnalysers();
       rawStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioCtxRef.current?.close().catch(() => undefined);
     },
-    [clearPendingCalls, releaseAllFallbackAudio]
+    [clearPendingCalls, releaseAllFallbackAudio, releaseAllRemoteAnalysers]
   );
 
   return {
