@@ -117,6 +117,58 @@ describe('sampled file integrity', () => {
       verifyLocalMediaIntegrity(changed, integrity)
     ).resolves.toBe(false);
   });
+
+  it('hashes a 100KB file whole and records the effective sample size', async () => {
+    const bytes = new Uint8Array(100 * 1024).fill(3);
+    const file = new File([bytes], 'small.bin');
+    const integrity = await computeLocalMediaIntegrity(file);
+
+    expect(integrity.offsets).toEqual([0]);
+    expect(integrity.sampleSize).toBe(file.size);
+    await expect(verifyLocalMediaIntegrity(file, integrity)).resolves.toBe(
+      true
+    );
+
+    const edited = new Uint8Array(bytes);
+    edited[80000] = 4;
+    const changed = new File([edited], 'small.bin');
+    await expect(
+      verifyLocalMediaIntegrity(changed, integrity)
+    ).resolves.toBe(false);
+  });
+
+  it('detects start, middle and end changes in files above three samples', async () => {
+    const sampleSize = 64 * 1024;
+    const size = sampleSize * 4;
+    const bytes = new Uint8Array(size).fill(5);
+    const integrity = await computeLocalMediaIntegrity(
+      new File([bytes], 'large.bin')
+    );
+
+    expect(integrity.offsets).toHaveLength(3);
+    expect(integrity.sampleSize).toBe(sampleSize);
+
+    const positions = [0, integrity.offsets[1] + 128, size - 1];
+    for (const position of positions) {
+      const edited = new Uint8Array(bytes);
+      edited[position] = 6;
+      await expect(
+        verifyLocalMediaIntegrity(
+          new File([edited], 'large.bin'),
+          integrity
+        )
+      ).resolves.toBe(false);
+    }
+  });
+
+  it('keeps a positive sample size for an empty file', async () => {
+    const file = new File([], 'empty.bin');
+    const integrity = await computeLocalMediaIntegrity(file);
+    expect(integrity.sampleSize).toBeGreaterThan(0);
+    await expect(verifyLocalMediaIntegrity(file, integrity)).resolves.toBe(
+      false
+    );
+  });
 });
 
 describe('formatBytes', () => {

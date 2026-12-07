@@ -86,13 +86,26 @@ export async function computeLocalMediaIntegrity(
   sampleSize = LOCAL_INTEGRITY_SAMPLE_SIZE
 ): Promise<LocalMediaIntegrity> {
   const offsets = localIntegritySampleOffsets(file.size, sampleSize);
+  // Small files are hashed whole so a change beyond the first sample is still
+  // detected. Keep a positive sample size for empty files so the schema stays
+  // valid even though verification rejects them separately.
+  const effectiveSampleSize =
+    file.size > 0 && file.size <= sampleSize * 3 ? file.size : sampleSize;
   const hashes: string[] = [];
   for (const offset of offsets) {
-    const length = Math.min(sampleSize, Math.max(0, file.size - offset));
+    const length = Math.min(
+      effectiveSampleSize,
+      Math.max(0, file.size - offset)
+    );
     const slice = file.slice(offset, offset + length);
     hashes.push(await sha256Hex(await slice.arrayBuffer()));
   }
-  return { algorithm: 'SHA-256', sampleSize, offsets, hashes };
+  return {
+    algorithm: 'SHA-256',
+    sampleSize: effectiveSampleSize,
+    offsets,
+    hashes,
+  };
 }
 
 /** True when the file's sampled fingerprint matches the declared one. */
