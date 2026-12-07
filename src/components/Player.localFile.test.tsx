@@ -91,6 +91,26 @@ describe('Player · local file', () => {
     expect(screen.queryByTestId('local-file-unselected')).toBeNull();
   });
 
+  it('reports END once for the host own file with an unknown duration', () => {
+    const { props } = renderPlayer({
+      isHost: true,
+      localFileUrl: 'blob:host',
+      localMatch: {
+        status: 'exact',
+        canBind: true,
+        requiresConfirmation: false,
+        suppressEnd: false,
+        message: null,
+      },
+    });
+
+    fireEvent.ended(screen.getByTestId('local-file-video'));
+
+    expect(props.reportLocalEvent).toHaveBeenCalledTimes(1);
+    expect(props.reportLocalEvent).toHaveBeenCalledWith({ kind: 'END' });
+    expect(screen.queryByText('手元のファイルが終了しました（ルームは継続）')).toBeNull();
+  });
+
   it('shows a duration-mismatch warning and confirms explicitly', () => {
     const match: LocalMatchResult = {
       status: 'duration-mismatch',

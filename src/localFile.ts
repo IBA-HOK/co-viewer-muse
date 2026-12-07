@@ -197,6 +197,21 @@ function durationsComparable(
 }
 
 /**
+ * Match result for a file the host itself added. The host's own copy is
+ * authoritative, so it never needs guest-side END suppression or warnings,
+ * even when the browser cannot report a finite duration.
+ */
+export function hostLocalFileMatch(): LocalMatchResult {
+  return {
+    status: 'exact',
+    canBind: true,
+    requiresConfirmation: false,
+    suppressEnd: false,
+    message: null,
+  };
+}
+
+/**
  * Compare the host's metadata with a locally selected file.
  *
  * Size is authoritative (a different size cannot be the same file). Duration

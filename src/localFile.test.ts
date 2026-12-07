@@ -4,6 +4,7 @@ import {
   createLocalMediaId,
   formatBytes,
   formatDuration,
+  hostLocalFileMatch,
   localIntegritySampleOffsets,
   matchLocalFile,
   mediaTypeWarning,
@@ -77,6 +78,18 @@ describe('matchLocalFile', () => {
     expect(result.requiresConfirmation).toBe(false);
     expect(result.suppressEnd).toBe(true);
     expect(result.message).toContain('再生時間を確認できない');
+  });
+});
+
+describe('hostLocalFileMatch', () => {
+  it('treats the host own file as authoritative even without a duration', () => {
+    expect(hostLocalFileMatch()).toEqual({
+      status: 'exact',
+      canBind: true,
+      requiresConfirmation: false,
+      suppressEnd: false,
+      message: null,
+    });
   });
 });
 

@@ -19,6 +19,7 @@ import { scheduleResumeRetries, type ResumeRetryScheduler } from './playbackResu
 import {
   computeLocalMediaIntegrity,
   createLocalMediaId,
+  hostLocalFileMatch,
   matchLocalFile,
   probeLocalMedia,
   verifyLocalMediaIntegrity,
@@ -510,7 +511,9 @@ export default function App() {
         // still playable locally, but transfer verification cannot pass.
       }
       const videoId = createLocalMediaId();
-      bindLocalFile(videoId, file, sharedMeta, matchLocalFile(sharedMeta, sharedMeta));
+      // This is the host's own copy, not a guest candidate: never suppress its
+      // END or show guest-facing match warnings (e.g. an unknown duration).
+      bindLocalFile(videoId, file, sharedMeta, hostLocalFileMatch());
       roomSync.localLoadMedia('local', videoId, sharedMeta);
     },
     [bindLocalFile, roomSync]
