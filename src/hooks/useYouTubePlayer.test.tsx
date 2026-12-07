@@ -118,6 +118,22 @@ async function mountHook() {
   return { result, onLocalEvent, isRemoteSyncingRef, unmount: view.unmount };
 }
 
+async function mountHookAwaitingReady() {
+  const isRemoteSyncingRef = { current: false } as MutableRefObject<boolean>;
+  const onLocalEvent = vi.fn();
+  const view = render(
+    <Harness isRemoteSyncingRef={isRemoteSyncingRef} onLocalEvent={onLocalEvent} />
+  );
+  await waitFor(() => expect(player).not.toBeNull());
+  const result = {
+    get current(): UseYouTubePlayerResult {
+      if (!latest) throw new Error('hook not mounted');
+      return latest;
+    },
+  };
+  return { result, onLocalEvent, isRemoteSyncingRef, unmount: view.unmount };
+}
+
 beforeEach(() => {
   installYouTubeStub();
 });
@@ -127,6 +143,53 @@ afterEach(() => {
   vi.restoreAllMocks();
   delete (window as unknown as { YT?: unknown }).YT;
   latest = null;
+});
+
+describe('useYouTubePlayer · volume before the player is ready', () => {
+  it('defers setVolume until onReady applies it', async () => {
+    const { result } = await mountHookAwaitingReady();
+
+    act(() => result.current.setVolume(35));
+    expect(player!.setVolume).not.toHaveBeenCalled();
+
+    act(() => player!.emitReady());
+    await waitFor(() => expect(latest?.ready).toBe(true));
+
+    expect(player!.setVolume).toHaveBeenCalledWith(35);
+  });
+
+  it('applies volume immediately after the player is ready', async () => {
+    const { result } = await mountHook();
+
+    act(() => result.current.setVolume(60));
+
+    expect(player!.setVolume).toHaveBeenCalledWith(60);
+  });
+
+  it('applies a pre-ready volume of 0 on ready', async () => {
+    const { result } = await mountHookAwaitingReady();
+
+    act(() => result.current.setVolume(0));
+    expect(player!.setVolume).not.toHaveBeenCalled();
+
+    act(() => player!.emitReady());
+    await waitFor(() => expect(latest?.ready).toBe(true));
+
+    expect(player!.setVolume).toHaveBeenCalledWith(0);
+  });
+
+  it('returns the desired volume before ready and the player volume after', async () => {
+    const { result } = await mountHookAwaitingReady();
+
+    act(() => result.current.setVolume(35));
+    expect(result.current.getVolume()).toBe(35);
+
+    player!.getVolume.mockReturnValue(77);
+    act(() => player!.emitReady());
+    await waitFor(() => expect(latest?.ready).toBe(true));
+
+    expect(result.current.getVolume()).toBe(77);
+  });
 });
 
 describe('useYouTubePlayer · buffering-aware seeking', () => {

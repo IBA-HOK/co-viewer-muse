@@ -129,6 +129,10 @@ export function useYouTubePlayer(
 ): UseYouTubePlayerResult {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayer | null>(null);
+  /** Volume requested before the player exists; applied once it is ready. */
+  const desiredVolumeRef = useRef(100);
+  /** Whether onReady has fired for the current player. */
+  const playerReadyRef = useRef(false);
   const isPlayingRef = useRef(false);
   const bufferingRef = useRef(false);
   const stateRef = useRef<number | null>(null);
@@ -213,7 +217,16 @@ export function useYouTubePlayer(
         },
         events: {
           onReady: () => {
-            if (!cancelled) setReady(true);
+            if (cancelled) return;
+            playerReadyRef.current = true;
+            // Apply the volume requested while the player was still loading.
+            try {
+              (playerRef.current as unknown as { setVolume: (v: number) => void } | null)
+                ?.setVolume(desiredVolumeRef.current);
+            } catch {
+              // Ignore transient API errors while the iframe settles.
+            }
+            setReady(true);
           },
           onStateChange: (e: YTPlayerEvent) => {
             const YT = window.YT!;
@@ -319,6 +332,7 @@ export function useYouTubePlayer(
     });
     return () => {
       cancelled = true;
+      playerReadyRef.current = false;
       clearPendingSeek();
       clearSeekRecoveryTimer();
       playerRef.current?.destroy();
@@ -406,10 +420,19 @@ export function useYouTubePlayer(
   }, []);
   const setVolume = useCallback((volume: number) => {
     const v = Math.max(0, Math.min(100, Math.round(volume)));
+    desiredVolumeRef.current = v;
+    if (!playerReadyRef.current) return;
     try { (playerRef.current as unknown as { setVolume: (v: number) => void })?.setVolume(v); } catch {}
   }, []);
   const getVolume = useCallback(() => {
-    try { return (playerRef.current as unknown as { getVolume: () => number })?.getVolume() ?? 100; } catch { return 100; }
+    if (!playerReadyRef.current) return desiredVolumeRef.current;
+    try {
+      const p = playerRef.current as unknown as { getVolume: () => number } | null;
+      if (p) return p.getVolume();
+    } catch {
+      // Fall back to the requested value when the API is unavailable.
+    }
+    return desiredVolumeRef.current;
   }, []);
 
   const setPlaybackQuality = useCallback((quality: string) => {
