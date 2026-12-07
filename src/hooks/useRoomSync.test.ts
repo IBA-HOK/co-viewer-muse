@@ -1047,6 +1047,87 @@ describe('useRoomSync · NAME_UPDATE controller memory migration', () => {
   });
 });
 
+describe('useRoomSync · guest rename duplicate rejection', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function mountGuestWithBroadcast() {
+    const broadcast = vi.fn();
+    const { result } = renderHook(() =>
+      useRoomSync({
+        isHost: false,
+        myId: 'guest-1',
+        connected: true,
+        myName: 'Bob',
+        broadcast,
+        sendTo: vi.fn(),
+        hostPeerId: 'host-1',
+      })
+    );
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'PARTICIPANTS',
+          participants: [
+            { peerId: 'host-1', name: 'Host (Host)', isHost: true, role: 'Host' },
+            { peerId: 'guest-1', name: 'Bob', isHost: false, role: 'Viewer' },
+            { peerId: 'guest-2', name: 'Alice', isHost: false, role: 'Viewer' },
+          ],
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+    broadcast.mockClear();
+    return { result, broadcast };
+  }
+
+  it('rejects a rename matching a known participant without broadcasting', () => {
+    const { result, broadcast } = mountGuestWithBroadcast();
+
+    let accepted = true;
+    act(() => {
+      accepted = result.current.setMyNickname('  alice ');
+    });
+
+    expect(accepted).toBe(false);
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(
+      result.current.participants.find((p) => p.peerId === 'guest-1')?.name
+    ).toBe('Bob');
+    expect(
+      result.current.participants.find((p) => p.peerId === 'guest-2')?.name
+    ).toBe('Alice');
+  });
+
+  it('broadcasts a unique rename request and keeps the roster authoritative', () => {
+    const { result, broadcast } = mountGuestWithBroadcast();
+
+    let accepted = false;
+    act(() => {
+      accepted = result.current.setMyNickname('  Carol ');
+    });
+
+    expect(accepted).toBe(true);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith({
+      type: 'NAME_UPDATE',
+      peerId: 'guest-1',
+      name: 'Carol',
+      senderId: 'guest-1',
+    });
+    expect(
+      result.current.participants.find((p) => p.peerId === 'guest-1')?.name
+    ).toBe('Bob');
+  });
+});
+
 
 describe('useRoomSync · REQUEST_STATE reconnect recovery', () => {
   beforeEach(() => {

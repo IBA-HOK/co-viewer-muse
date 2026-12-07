@@ -301,9 +301,8 @@ export default function App() {
       if (!sync) return;
       if (sync.setMyNickname(name) !== false) return;
       const self =
-        sync.participants.find(
-          (p) => p.isHost && p.peerId === transport.myId
-        ) ?? sync.participants.find((p) => p.isHost);
+        sync.participants.find((p) => p.peerId === transport.myId) ??
+        sync.participants.find((p) => p.isHost);
       const confirmed = self
         ? self.name.endsWith(' (Host)')
           ? self.name.slice(0, -' (Host)'.length)

@@ -2011,10 +2011,21 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       const trimmed = name.trim().slice(0, MAX_CHAT_NAME_LENGTH);
       if (!trimmed) return false;
       if (!isHost) {
-        // On a guest this is only a rename request. The host validates it
-        // (e.g. rejects a duplicate name) and the resulting PARTICIPANTS
-        // broadcast is authoritative, so the local self entry must not be
-        // updated optimistically.
+        // On a guest this is only a rename request. Reject a known duplicate
+        // locally so the host's silent NAME_UPDATE rejection cannot leave the
+        // input and confirmed name out of sync until the next roster update.
+        // Concurrent renames still fall through to the host's final check.
+        const nextNorm = normalizeName(trimmed);
+        if (
+          participantsRef.current.some(
+            (p) => p.peerId !== myId && canonicalParticipantName(p) === nextNorm
+          )
+        ) {
+          return false;
+        }
+        // The host validates it (e.g. rejects a duplicate name) and the
+        // resulting PARTICIPANTS broadcast is authoritative, so the local self
+        // entry must not be updated optimistically.
         broadcast({ type: 'NAME_UPDATE', peerId: myId ?? '', name: trimmed, senderId: myId ?? '' });
         return true;
       }
