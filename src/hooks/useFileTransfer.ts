@@ -148,11 +148,65 @@ interface IncomingTransfer {
   streamingReady: boolean;
 }
 
-interface PartialTransfer {
+export interface PartialTransfer {
   videoId: string;
   totalBytes: number;
   chunks: ArrayBuffer[];
   receivedBytes: number;
+}
+
+/** Upper bound for resumed bytes kept across an interrupted transfer. */
+export const PARTIAL_TRANSFER_MAX_BYTES = 64 * 1024 * 1024;
+/** Upper bound for the number of interrupted-transfer entries. */
+export const PARTIAL_TRANSFER_MAX_ENTRIES = 8;
+
+/**
+ * Store an interrupted transfer's bytes, evicting the oldest entries while
+ * keeping the active and prefetched items resident whenever possible.
+ */
+export function storePartialTransfer(
+  partials: Map<string, PartialTransfer>,
+  key: string,
+  partial: PartialTransfer,
+  protectedVideoIds: ReadonlyArray<string | null | undefined> = []
+): void {
+  // Move an existing entry to the end so Map insertion order is LRU order.
+  partials.delete(key);
+  partials.set(key, partial);
+
+  const protectedIds = new Set(
+    protectedVideoIds.filter((videoId): videoId is string => !!videoId)
+  );
+  const overLimit = () => {
+    if (partials.size > PARTIAL_TRANSFER_MAX_ENTRIES) return true;
+    let totalBytes = 0;
+    for (const entry of partials.values()) {
+      totalBytes += entry.receivedBytes;
+    }
+    return totalBytes > PARTIAL_TRANSFER_MAX_BYTES;
+  };
+
+  // First drop entries for videos the queue no longer needs.
+  for (const [entryKey, entry] of [...partials]) {
+    if (!overLimit()) return;
+    if (protectedIds.has(entry.videoId)) continue;
+    partials.delete(entryKey);
+  }
+  // Even the protected entries can exceed the cap (e.g. an oversized file);
+  // fall back to dropping the least recently used ones.
+  for (const entryKey of [...partials.keys()]) {
+    if (!overLimit()) return;
+    partials.delete(entryKey);
+  }
+}
+
+function removePartialsForVideo(
+  partials: Map<string, PartialTransfer>,
+  videoId: string
+): void {
+  for (const [key, partial] of [...partials]) {
+    if (partial.videoId === videoId) partials.delete(key);
+  }
 }
 
 interface KeptPreview {
@@ -360,14 +414,19 @@ export function useFileTransfer(
         // A prefetch that becomes current while still in flight can resume as
         // a playback transfer instead of restarting from zero.
         if (reason === 'queue-changed' && incoming.chunks.length > 0) {
-          partialsRef.current.set(
+          storePartialTransfer(
+            partialsRef.current,
             partialKey('playback', 'full', incoming.videoId),
             {
               videoId: incoming.videoId,
               totalBytes: incoming.totalBytes,
               chunks: incoming.chunks,
               receivedBytes: incoming.receivedBytes,
-            }
+            },
+            [
+              optsRef.current.activeVideoId,
+              optsRef.current.prefetchVideoId,
+            ]
           );
         }
         setPrefetchStatusSafe({
@@ -1079,6 +1138,7 @@ export function useFileTransfer(
                     ready: true,
                   });
                 }
+                removePartialsForVideo(partialsRef.current, done.videoId);
                 setPreviewStatusSafe({
                   phase: 'ready',
                   videoId: done.videoId,
@@ -1096,6 +1156,7 @@ export function useFileTransfer(
               const receiver = done.streaming;
               done.streaming = null;
               incomingRef.current.delete(done.transferId);
+              removePartialsForVideo(partialsRef.current, done.videoId);
               optsRef.current.onFileReceived(done.videoId, file, {
                 ...done.meta,
                 integrity: done.integrity,
@@ -1270,12 +1331,20 @@ export function useFileTransfer(
         for (const incoming of [...incomingRef.current.values()]) {
           if (incoming.peerId !== event.peerId) continue;
           // Keep the chunks so a re-offer can resume from this offset.
-          partialsRef.current.set(incoming.key, {
-            videoId: incoming.videoId,
-            totalBytes: incoming.totalBytes,
-            chunks: incoming.chunks,
-            receivedBytes: incoming.receivedBytes,
-          });
+          storePartialTransfer(
+            partialsRef.current,
+            incoming.key,
+            {
+              videoId: incoming.videoId,
+              totalBytes: incoming.totalBytes,
+              chunks: incoming.chunks,
+              receivedBytes: incoming.receivedBytes,
+            },
+            [
+              optsRef.current.activeVideoId,
+              optsRef.current.prefetchVideoId,
+            ]
+          );
           cancelIncoming(incoming, 'host-disconnected', false);
         }
         for (const [videoId, kept] of [...keptPreviewRef.current.entries()]) {
