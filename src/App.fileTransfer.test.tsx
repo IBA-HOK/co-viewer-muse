@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import type { UseFileTransferOptions } from './hooks/useFileTransfer';
+import type { LocalMediaMeta, QueueItem, SyncMessage } from './types';
 
 const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
@@ -11,12 +12,22 @@ const mocks = vi.hoisted(() => ({
   peerTransport: null as unknown as Record<string, unknown>,
   mqttTransport: null as unknown as Record<string, unknown>,
   mqttOptions: null as unknown as { enabled?: boolean },
+  peerOptions: null as unknown as {
+    onMessage: (msg: SyncMessage, fromPeerId: string) => void;
+    onConnected?: (host: boolean) => void;
+  } | null,
   transferOptions: [] as UseFileTransferOptions[],
   playerProps: null as unknown as { localTransferEnabled?: boolean } | null,
 }));
 
 vi.mock('./hooks/usePeer', () => ({
-  usePeer: () => mocks.peerTransport,
+  usePeer: (options: {
+    onMessage: (msg: SyncMessage, fromPeerId: string) => void;
+    onConnected?: (host: boolean) => void;
+  }) => {
+    mocks.peerOptions = options;
+    return mocks.peerTransport;
+  },
 }));
 
 vi.mock('./transport/mqtt', () => ({
@@ -75,11 +86,15 @@ vi.mock('./components/InviteQRModal', () => ({ default: () => null }));
 
 import App from './App';
 
-function makeTransport(topology: 'star' | 'bus', connected = true) {
+function makeTransport(
+  topology: 'star' | 'bus',
+  connected = true,
+  isHost = true
+) {
   return {
-    isHost: true,
-    myId: 'host-1',
-    roomId: 'room-1',
+    isHost,
+    myId: isHost ? 'host-1' : 'guest-1',
+    roomId: isHost ? 'room-1' : 'host-1',
     connected,
     topology,
     broadcast: mocks.broadcast,
@@ -106,6 +121,7 @@ describe('App · file transfer follows the selected sync transport', () => {
     mocks.transferOptions = [];
     mocks.playerProps = null;
     mocks.mqttOptions = null;
+    mocks.peerOptions = null;
     mocks.peerTransport = makeTransport('star');
     mocks.mqttTransport = makeTransport('bus', false);
     (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'mqtt';
@@ -148,5 +164,74 @@ describe('App · file transfer follows the selected sync transport', () => {
 
     expect(latestTransferEnabled()).toBe(true);
     expect(mocks.playerProps?.localTransferEnabled).toBe(true);
+  });
+
+  it('does not request state when a background prefetch finishes receiving', () => {
+    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+    mocks.peerTransport = makeTransport('star', true, false);
+
+    render(<App />);
+    expect(mocks.peerOptions).not.toBeNull();
+
+    const meta = (fileName: string): LocalMediaMeta => ({
+      fileName,
+      sizeBytes: 4,
+      durationSec: 1,
+      mimeType: 'video/mp4',
+    });
+    const itemA: QueueItem = {
+      id: 'local:aaaaaaaa',
+      platform: 'local',
+      videoId: 'aaaaaaaa',
+      addedBy: 'Host',
+      local: meta('a.mp4'),
+    };
+    const itemB: QueueItem = {
+      id: 'local:bbbbbbbb',
+      platform: 'local',
+      videoId: 'bbbbbbbb',
+      addedBy: 'Host',
+      local: meta('b.mp4'),
+    };
+    const queue = [itemA, itemB];
+
+    act(() => {
+      mocks.peerOptions!.onConnected?.(false);
+    });
+    act(() => {
+      mocks.peerOptions!.onMessage(
+        {
+          type: 'QUEUE_UPDATE',
+          queue,
+          currentId: itemA.id,
+          currentTime: 12,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+    mocks.broadcast.mockClear();
+    expect(
+      mocks.transferOptions[mocks.transferOptions.length - 1]?.activeVideoId
+    ).toBe('aaaaaaaa');
+
+    const options = mocks.transferOptions[mocks.transferOptions.length - 1];
+    act(() => {
+      options.onFileReceived('bbbbbbbb', new File(['bbbb'], 'b.mp4'), meta('b.mp4'));
+    });
+    expect(
+      mocks.broadcast.mock.calls.some(
+        ([msg]) => (msg as SyncMessage).type === 'REQUEST_STATE'
+      )
+    ).toBe(false);
+
+    act(() => {
+      options.onFileReceived('aaaaaaaa', new File(['aaaa'], 'a.mp4'), meta('a.mp4'));
+    });
+    expect(
+      mocks.broadcast.mock.calls.filter(
+        ([msg]) => (msg as SyncMessage).type === 'REQUEST_STATE'
+      )
+    ).toHaveLength(1);
   });
 });

@@ -450,9 +450,21 @@ export default function App() {
     [roomSync]
   );
 
-  /** Bind a selected file to a local queue item, revoking any previous URL. */
+  /**
+   * Bind a selected file to a local queue item, revoking any previous URL.
+   * `requestState` defaults to true because most callers (manual selection,
+   * confirmation, full receive of the current item) need to align the position
+   * immediately; a background prefetch receive passes false so it does not
+   * reload/seek the item that is still playing.
+   */
   const bindLocalFile = useCallback(
-    (videoId: string, file: File, meta: LocalMediaMeta, match: LocalMatchResult) => {
+    (
+      videoId: string,
+      file: File,
+      meta: LocalMediaMeta,
+      match: LocalMatchResult,
+      requestState = true
+    ) => {
       const registry = localFilesRef.current;
       const previous = registry.get(videoId);
       // A streaming URL belongs to the transfer hook and is revoked there.
@@ -475,7 +487,7 @@ export default function App() {
       });
       // A guest that just selected the file should not wait up to 3s for the
       // next SYNC_PING: ask the host for the current position immediately.
-      if (!transport.isHost) roomSync.onGuestReady();
+      if (requestState && !transport.isHost) roomSync.onGuestReady();
     },
     [roomSync, transport.isHost]
   );
@@ -660,9 +672,21 @@ export default function App() {
         (q) => q.platform === 'local' && q.videoId === videoId
       );
       const hostMeta = hostItem?.local ?? meta;
-      bindLocalFile(videoId, file, meta, matchLocalFile(hostMeta, meta));
+      // Only a receive for the item that is currently playing needs an
+      // immediate STATE_SNAPSHOT to align the position. A background prefetch
+      // completion must not reload/seek the still-playing item (#102).
+      const currentItem = roomSync.queue.find((q) => q.id === roomSync.currentId);
+      const requestState =
+        currentItem?.platform === 'local' && currentItem.videoId === videoId;
+      bindLocalFile(
+        videoId,
+        file,
+        meta,
+        matchLocalFile(hostMeta, meta),
+        requestState
+      );
     },
-    [bindLocalFile, roomSync.queue]
+    [bindLocalFile, roomSync.currentId, roomSync.queue]
   );
 
   /**
