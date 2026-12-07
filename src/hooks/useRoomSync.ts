@@ -848,6 +848,12 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // verified that it is a self-report, and only in sanitized form.
       let verifiedVcPeer: Extract<SyncMessage, { type: 'VC_PEER' }> | null =
         null;
+      // A guest-originated queue change that passed the host permission check
+      // is re-broadcast in sanitized, host-authoritative form below.
+      let verifiedQueueRelay: Extract<
+        SyncMessage,
+        { type: 'QUEUE_UPDATE' }
+      > | null = null;
       // Room state is host-authoritative: a guest must not be able to rewrite
       // the participant roster, the playing media, drive mode or VC state by
       // broadcasting these messages. Only the host's own sends (host side) or
@@ -940,6 +946,25 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         );
         if (!senderKnown && roomHasKnownGuests) return;
         if (senderKnown && !hostAcceptsPlaybackFrom(fromPeerId)) return;
+        // The host applies the command and always relays the resulting queue to
+        // the other guests, even on a bus transport. Rewrite senderId to the
+        // host so guests accept it as host-authoritative, and keep the
+        // originating peer so that peer can skip its own relayed echo.
+        verifiedQueueRelay = {
+          ...msg,
+          senderId,
+          relayedFrom: msg.senderId,
+        };
+      }
+      // A guest must ignore a peer-to-peer QUEUE_UPDATE that did not come from
+      // the host: on a bus every guest sees every publish, so a Viewer could
+      // otherwise rewrite everyone's queue while bypassing the host check.
+      if (
+        !isHost &&
+        msg.type === 'QUEUE_UPDATE' &&
+        !isFromHostAuthority(fromPeerId)
+      ) {
+        return;
       }
       // A guest must ignore a peer-to-peer PLAY/PAUSE/SEEK that did not come
       // from the host (old clients still broadcast directly).
@@ -1177,10 +1202,17 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
                 // New media: forget the old item's fallback history and keep
                 // automatic corrections away while it loads.
                 resetDriftGuard(true);
-                // A restart we sent ourselves comes back only via the PeerJS
-                // star re-broadcast; the local player was already restarted in
-                // goToItem, so applying it again would reload it twice.
-                if (!(restart && msg.senderId === myId)) {
+                // A restart we sent ourselves comes back via the host relay;
+                // the local player was already restarted in goToItem, so
+                // applying it again would reload it twice. The host rewrites
+                // senderId to its own id, so the original sender is carried in
+                // relayedFrom.
+                if (
+                  !(
+                    restart &&
+                    (msg.senderId === myId || msg.relayedFrom === myId)
+                  )
+                ) {
                   applyRemote(() => {
                     controllerRef.current?.loadMedia(it.videoId);
                     controllerRef.current?.seekTo(msg.currentTime);
@@ -1414,16 +1446,21 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         }
       }
 
+      // A permitted guest queue change is always relayed: on a star transport
+      // the other guests need it, and on a bus the original publish was
+      // attributed to the guest, which guests now reject as non-host. The host
+      // form carries the host's senderId and the original sender in
+      // relayedFrom.
+      if (verifiedQueueRelay) {
+        broadcast(verifiedQueueRelay);
+      }
       // Star topology: host rebroadcasts a guest's playback command to other guests.
       // On a bus transport the broker already delivered it to every subscriber.
       if (
         relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
-        (msg.type === 'QUEUE_UPDATE' ||
-          msg.type === 'PLAY' ||
-          msg.type === 'PAUSE' ||
-          msg.type === 'SEEK')
+        (msg.type === 'PLAY' || msg.type === 'PAUSE' || msg.type === 'SEEK')
       ) {
         broadcast(msg);
       }

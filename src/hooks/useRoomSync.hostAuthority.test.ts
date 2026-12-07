@@ -4,7 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useRoomSync } from './useRoomSync';
-import type { Participant, PlayerController, Role } from '../types';
+import type {
+  Participant,
+  PlayerController,
+  QueueItem,
+  Role,
+  SyncMessage,
+} from '../types';
 
 function makeController(overrides: Partial<PlayerController> = {}): PlayerController {
   return {
@@ -22,6 +28,7 @@ function mount(options: {
   isHost: boolean;
   id: string;
   controller?: PlayerController;
+  relayGuestCommands?: boolean;
 }) {
   const broadcast = vi.fn();
   const sendTo = vi.fn();
@@ -34,6 +41,9 @@ function mount(options: {
       broadcast,
       sendTo,
       hostPeerId: options.isHost ? null : 'host-1',
+      ...(options.relayGuestCommands === undefined
+        ? {}
+        : { relayGuestCommands: options.relayGuestCommands }),
     })
   );
   if (options.controller) {
@@ -249,5 +259,166 @@ describe('useRoomSync · host-authoritative guest operations (#82)', () => {
       currentTime: 30,
       senderId: 'host-1',
     });
+  });
+});
+
+describe('useRoomSync · QUEUE_UPDATE authority (#93)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const QUEUE: QueueItem[] = [
+    {
+      id: 'youtube:abc123def45',
+      platform: 'youtube',
+      videoId: 'abc123def45',
+      addedBy: 'Guest 1',
+    },
+  ];
+
+  function guestUpdate(overrides: Partial<SyncMessage> = {}): SyncMessage {
+    return {
+      type: 'QUEUE_UPDATE',
+      queue: QUEUE,
+      currentId: QUEUE[0].id,
+      currentTime: 5,
+      restart: true,
+      senderId: 'guest-2',
+      ...overrides,
+    } as SyncMessage;
+  }
+
+  it('rejects a direct QUEUE_UPDATE from another guest on a guest', () => {
+    const controller = makeController();
+    const guest = mount({ isHost: false, id: 'guest-1', controller });
+    setParticipants(guest.result, [
+      { peerId: 'guest-2', name: 'Guest 2', isHost: false, role: 'Viewer' },
+      { peerId: 'host-1', name: 'Host', isHost: true, role: 'Host' },
+    ]);
+
+    act(() => {
+      guest.result.current.handleIncoming(guestUpdate(), 'guest-2');
+    });
+
+    expect(guest.result.current.queue).toEqual([]);
+    expect(guest.result.current.currentId).toBeNull();
+    expect(controller.loadMedia).not.toHaveBeenCalled();
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+  });
+
+  it('applies a host-relayed QUEUE_UPDATE and skips its own restart echo', () => {
+    const controller = makeController();
+    const guest = mount({ isHost: false, id: 'guest-1', controller });
+    setParticipants(guest.result, [
+      { peerId: 'guest-1', name: 'Guest 1', isHost: false, role: 'Controller' },
+      { peerId: 'host-1', name: 'Host', isHost: true, role: 'Host' },
+    ]);
+
+    act(() => {
+      guest.result.current.handleIncoming(
+        guestUpdate({
+          senderId: 'host-1',
+          relayedFrom: 'guest-2',
+          restart: false,
+        }),
+        'host-1'
+      );
+    });
+
+    expect(guest.result.current.queue).toEqual(QUEUE);
+    expect(guest.result.current.currentId).toBe(QUEUE[0].id);
+    expect(controller.loadMedia).toHaveBeenCalledWith('abc123def45');
+    expect(controller.seekTo).toHaveBeenCalledWith(5);
+    expect(controller.play).toHaveBeenCalled();
+
+    // Restart locally (as the room's Controller), then receive the host's
+    // relayed echo of that same restart.
+    act(() => {
+      guest.result.current.goToItem(QUEUE[0].id);
+    });
+    vi.mocked(controller.loadMedia).mockClear();
+    vi.mocked(controller.seekTo).mockClear();
+    vi.mocked(controller.play).mockClear();
+
+    act(() => {
+      guest.result.current.handleIncoming(
+        guestUpdate({
+          senderId: 'host-1',
+          relayedFrom: 'guest-1',
+        }),
+        'host-1'
+      );
+    });
+
+    expect(controller.loadMedia).not.toHaveBeenCalled();
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+  });
+
+  it('relays a permitted Controller QUEUE_UPDATE as the host even without star relaying', () => {
+    const controller = makeController();
+    const host = mount({
+      isHost: true,
+      id: 'host-1',
+      controller,
+      relayGuestCommands: false,
+    });
+    setParticipants(host.result, [
+      { peerId: 'guest-1', name: 'Guest 1', isHost: false, role: 'Controller' },
+    ]);
+
+    act(() => {
+      host.result.current.handleIncoming(guestUpdate(), 'guest-2');
+    });
+    expect(host.result.current.queue).toEqual([]);
+    expect(host.broadcast).not.toHaveBeenCalled();
+
+    act(() => {
+      host.result.current.handleIncoming(
+        guestUpdate({ senderId: 'guest-1' }),
+        'guest-1'
+      );
+    });
+
+    expect(host.result.current.queue).toEqual(QUEUE);
+    expect(host.result.current.currentId).toBe(QUEUE[0].id);
+    expect(controller.loadMedia).toHaveBeenCalledWith('abc123def45');
+    expect(host.broadcast).toHaveBeenCalledTimes(1);
+    expect(host.broadcast).toHaveBeenCalledWith({
+      type: 'QUEUE_UPDATE',
+      queue: QUEUE,
+      currentId: QUEUE[0].id,
+      currentTime: 5,
+      restart: true,
+      senderId: 'host-1',
+      relayedFrom: 'guest-1',
+    });
+  });
+
+  it('does not apply or relay a Viewer QUEUE_UPDATE at the host', () => {
+    const controller = makeController();
+    const host = mount({
+      isHost: true,
+      id: 'host-1',
+      controller,
+      relayGuestCommands: false,
+    });
+    setParticipants(host.result, [
+      { peerId: 'guest-2', name: 'Guest 2', isHost: false, role: 'Viewer' },
+    ]);
+
+    act(() => {
+      host.result.current.handleIncoming(guestUpdate(), 'guest-2');
+    });
+
+    expect(host.result.current.queue).toEqual([]);
+    expect(host.result.current.currentId).toBeNull();
+    expect(controller.loadMedia).not.toHaveBeenCalled();
+    expect(host.broadcast).not.toHaveBeenCalled();
   });
 });

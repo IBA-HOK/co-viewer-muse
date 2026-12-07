@@ -356,7 +356,8 @@ describe('useRoomSync · queue item switch starts at zero', () => {
       currentId: 'youtube:first000001',
       currentTime: 0,
       restart: true,
-      senderId: 'guest-1',
+      senderId: 'host-1',
+      relayedFrom: 'guest-1',
     });
   });
 
@@ -1253,16 +1254,28 @@ describe('useRoomSync · host guest-command relay', () => {
     senderId: 'guest-1',
   };
 
-  it('does not re-broadcast guest commands when relayGuestCommands is false', () => {
+  it('does not re-broadcast guest playback/chat commands when relayGuestCommands is false', () => {
     const { result, broadcast } = mountHostWithRelay(false);
 
     act(() => {
       result.current.handleIncoming(guestSeek, 'guest-1');
-      result.current.handleIncoming(guestRestart, 'guest-1');
       result.current.handleIncoming(guestChat, 'guest-1');
     });
 
     expect(broadcast).not.toHaveBeenCalled();
+
+    // Queue changes are authoritative room state: the host must relay them as
+    // itself even on a bus, otherwise guests reject the guest-attributed
+    // original publish after the host-permission check.
+    act(() => {
+      result.current.handleIncoming(guestRestart, 'guest-1');
+    });
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenLastCalledWith({
+      ...guestRestart,
+      senderId: 'host-1',
+      relayedFrom: 'guest-1',
+    });
   });
 
   it('re-broadcasts each guest command exactly once when relayGuestCommands is true', () => {
@@ -1278,7 +1291,11 @@ describe('useRoomSync · host guest-command relay', () => {
       result.current.handleIncoming(guestRestart, 'guest-1');
     });
     expect(broadcast).toHaveBeenCalledTimes(2);
-    expect(broadcast).toHaveBeenLastCalledWith(guestRestart);
+    expect(broadcast).toHaveBeenLastCalledWith({
+      ...guestRestart,
+      senderId: 'host-1',
+      relayedFrom: 'guest-1',
+    });
 
     // Chat attribution requires the sender to be a known participant.
     act(() => {

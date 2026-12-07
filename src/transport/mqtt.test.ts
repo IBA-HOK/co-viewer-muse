@@ -645,7 +645,7 @@ describe('MQTT bus host relay', () => {
     { id: 'youtube:abc123def45', platform: 'youtube', videoId: 'abc123def45', addedBy: 'Guest' },
   ];
 
-  it('does not re-publish a guest Controller QUEUE_UPDATE received over the bus', () => {
+  it('re-publishes a guest Controller QUEUE_UPDATE as host-authoritative over the bus', () => {
     function useHostHarness() {
       const roomSyncRef = { current: null as ReturnType<typeof useRoomSync> | null };
       const transport = useMqttTransport({
@@ -688,8 +688,19 @@ describe('MQTT bus host relay', () => {
       handler?.(`co-viewer/${roomId}/state`, Buffer.from(JSON.stringify(guestUpdate)));
     });
 
-    // The other guests received the broker's direct publish; the host must not
-    // produce a second one.
-    expect(client.publish).not.toHaveBeenCalled();
+    // Guests reject the guest-attributed original publish, so the host must
+    // relay it as its own message and keep the original sender for echo
+    // suppression.
+    expect(client.publish).toHaveBeenCalledTimes(1);
+    const stateCall = client.publish.mock.calls.find(
+      ([topic]: [string]) => topic === `co-viewer/${roomId}/state`
+    );
+    expect(stateCall).toBeDefined();
+    const [, statePayload] = stateCall as [string, string];
+    expect(JSON.parse(statePayload)).toEqual({
+      ...guestUpdate,
+      senderId: result.current.transport.myId,
+      relayedFrom: 'guest-1',
+    });
   });
 });

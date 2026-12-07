@@ -63,6 +63,14 @@ const VALID_MESSAGES: SyncMessage[] = [
     senderId: 'host-1',
   },
   {
+    type: 'QUEUE_UPDATE',
+    queue: QUEUE,
+    currentId: QUEUE[0].id,
+    currentTime: 6,
+    senderId: 'host-1',
+    relayedFrom: 'guest-1',
+  },
+  {
     type: 'STATE_SNAPSHOT',
     platform: 'youtube',
     videoId: 'abc123def45',
@@ -179,6 +187,17 @@ describe('isValidSyncMessage', () => {
         currentTime: 0,
         restart: 'yes',
         senderId: 'host-1',
+      },
+    ],
+    [
+      'QUEUE_UPDATE with a non-string relayedFrom',
+      {
+        type: 'QUEUE_UPDATE',
+        queue: QUEUE,
+        currentId: QUEUE[0].id,
+        currentTime: 0,
+        senderId: 'host-1',
+        relayedFrom: 1,
       },
     ],
     [

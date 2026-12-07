@@ -169,6 +169,13 @@ export type SyncMessage =
        * Optional for backward compatibility: older senders/clients omit it.
        */
       restart?: boolean;
+      /**
+       * Original sender when the host relays a guest-originated update. Its
+       * `senderId` is rewritten to the host so guests accept it as
+       * host-authoritative; this field lets the originating guest skip its own
+       * relayed echo. Optional for backward compatibility.
+       */
+      relayedFrom?: string;
       senderId: string;
     }
   | {
@@ -388,6 +395,8 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
         (value.currentId === null || typeof value.currentId === 'string') &&
         isFiniteNumber(value.currentTime) &&
         (value.restart === undefined || typeof value.restart === 'boolean') &&
+        (value.relayedFrom === undefined ||
+          typeof value.relayedFrom === 'string') &&
         typeof value.senderId === 'string'
       );
     case 'STATE_SNAPSHOT':
