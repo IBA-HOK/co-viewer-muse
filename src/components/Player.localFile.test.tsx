@@ -246,6 +246,63 @@ describe('Player · local file', () => {
     expect(screen.getByText(/大きすぎる/)).toBeTruthy();
   });
 
+  it('shows a replacement duration warning over the bound video and confirms once', () => {
+    const match: LocalMatchResult = {
+      status: 'duration-mismatch',
+      canBind: true,
+      requiresConfirmation: true,
+      suppressEnd: true,
+      message: '再生時間がホストと一致しません（ホスト 90.0s / 手元 60.0s）。',
+    };
+    const { onConfirmLocalFile } = renderPlayer({
+      localFileUrl: 'blob:selected',
+      localPending: { meta: { ...META, durationSec: 60 }, match },
+    });
+
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.getByTestId('local-file-status')).toBeTruthy();
+    expect(screen.getByText(/再生時間がホストと一致しません/)).toBeTruthy();
+    const confirm = screen.getByRole('button', { name: 'このファイルを使用' });
+    fireEvent.click(confirm);
+    expect(onConfirmLocalFile).toHaveBeenCalledTimes(1);
+    // The bound file stays mounted until the parent binds the candidate.
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+  });
+
+  it('cancels a replacement selection and keeps the bound video', () => {
+    const match: LocalMatchResult = {
+      status: 'duration-mismatch',
+      canBind: true,
+      requiresConfirmation: true,
+      suppressEnd: true,
+      message: '再生時間がホストと一致しません。',
+    };
+    const { onCancelLocalFile } = renderPlayer({
+      localFileUrl: 'blob:selected',
+      localPending: { meta: { ...META, durationSec: 60 }, match },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '選び直す' }));
+    expect(onCancelLocalFile).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+  });
+
+  it('shows a selection error over the bound video and allows reselecting', () => {
+    const { onSelectLocalFile } = renderPlayer({
+      localFileUrl: 'blob:selected',
+      localError: 'サイズが一致しません。別のファイルを選択してください。',
+    });
+
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.getByTestId('local-file-status')).toBeTruthy();
+    expect(screen.getByText(/サイズが一致しません/)).toBeTruthy();
+    const file = new File(['abc'], 'other.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByTestId('local-file-reselect'), {
+      target: { files: [file] },
+    });
+    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
+  });
+
   it('does not mount a local video for a drive-mode guest', () => {
     const item = {
       id: 'local:local-abcdefgh',

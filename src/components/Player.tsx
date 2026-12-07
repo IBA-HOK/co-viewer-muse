@@ -244,6 +244,57 @@ function LocalFilePicker(props: {
   );
 }
 
+/**
+ * Pending-candidate confirmation and selection-error copy shared by the
+ * unselected prompt and the already-bound player. Keeping the markup in one
+ * place ensures a replacement selection is just as visible as the initial one.
+ */
+function LocalFileStatusNotice(props: {
+  pending?: LocalFilePending | null;
+  error?: string | null;
+  onConfirmLocalFile?: () => void;
+  onCancelLocalFile?: () => void;
+}) {
+  const pending = props.pending;
+  return (
+    <>
+      {pending && (
+        <div className="w-full max-w-md space-y-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left">
+          <p className="nothing-mono text-[11px] leading-relaxed text-amber-300">
+            ⚠ {pending.match.message}
+          </p>
+          <p className="nothing-mono truncate text-[10px] text-[var(--nothing-text-dim)]">
+            {pending.meta.fileName} · {formatBytes(pending.meta.sizeBytes)} ·{' '}
+            {formatDuration(pending.meta.durationSec)}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={props.onConfirmLocalFile}
+              className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+            >
+              このファイルを使用
+            </button>
+            <button
+              type="button"
+              onClick={props.onCancelLocalFile}
+              className="nothing-mono border border-[var(--nothing-border)] bg-black px-3 py-1 text-xs tracking-widest text-[var(--nothing-text-dim)] hover:text-[var(--nothing-text)]"
+            >
+              選び直す
+            </button>
+          </div>
+        </div>
+      )}
+
+      {props.error && (
+        <p className="nothing-mono max-w-md border border-[var(--nothing-red)]/30 bg-[var(--nothing-red-dim)] px-2 py-1 text-xs text-[var(--nothing-red)]">
+          ⚠ {props.error}
+        </p>
+      )}
+    </>
+  );
+}
+
 function transferPhaseLabel(status: FileTransferStatus): string {
   switch (status.phase) {
     case 'offering':
@@ -413,38 +464,13 @@ function LocalFilePrompt(props: PlayerProps) {
         </>
       )}
 
-      {!autoReceive && pending && (
-        <div className="w-full max-w-md space-y-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left">
-          <p className="nothing-mono text-[11px] leading-relaxed text-amber-300">
-            ⚠ {pending.match.message}
-          </p>
-          <p className="nothing-mono truncate text-[10px] text-[var(--nothing-text-dim)]">
-            {pending.meta.fileName} · {formatBytes(pending.meta.sizeBytes)} ·{' '}
-            {formatDuration(pending.meta.durationSec)}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={props.onConfirmLocalFile}
-              className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
-            >
-              このファイルを使用
-            </button>
-            <button
-              type="button"
-              onClick={props.onCancelLocalFile}
-              className="nothing-mono border border-[var(--nothing-border)] bg-black px-3 py-1 text-xs tracking-widest text-[var(--nothing-text-dim)] hover:text-[var(--nothing-text)]"
-            >
-              選び直す
-            </button>
-          </div>
-        </div>
-      )}
-
-      {!autoReceive && props.localError && (
-        <p className="nothing-mono max-w-md border border-[var(--nothing-red)]/30 bg-[var(--nothing-red-dim)] px-2 py-1 text-xs text-[var(--nothing-red)]">
-          ⚠ {props.localError}
-        </p>
+      {!autoReceive && (
+        <LocalFileStatusNotice
+          pending={pending}
+          error={props.localError}
+          onConfirmLocalFile={props.onConfirmLocalFile}
+          onCancelLocalFile={props.onCancelLocalFile}
+        />
       )}
 
       {!autoReceive && (
@@ -540,6 +566,20 @@ function LocalFileInner(props: PlayerProps) {
           <p className="nothing-mono text-[10px] leading-relaxed text-amber-300">
             ⚠ {warning}
           </p>
+        </div>
+      )}
+
+      {!audioOnly && (props.localPending || props.localError) && (
+        <div
+          className="absolute left-2 top-2 z-30 w-[calc(100%-1rem)] max-w-md space-y-2 text-left"
+          data-testid="local-file-status"
+        >
+          <LocalFileStatusNotice
+            pending={props.localPending}
+            error={props.localError}
+            onConfirmLocalFile={props.onConfirmLocalFile}
+            onCancelLocalFile={props.onCancelLocalFile}
+          />
         </div>
       )}
 
