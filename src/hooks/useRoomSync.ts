@@ -844,6 +844,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // never relayed, so a guest cannot speak in another participant's name.
       let verifiedChat: Extract<SyncMessage, { type: 'CHAT_MESSAGE' }> | null =
         null;
+      // A guest-originated VC_PEER may only be relayed after the host has
+      // verified that it is a self-report, and only in sanitized form.
+      let verifiedVcPeer: Extract<SyncMessage, { type: 'VC_PEER' }> | null =
+        null;
       // Room state is host-authoritative: a guest must not be able to rewrite
       // the participant roster, the playing media, drive mode or VC state by
       // broadcasting these messages. Only the host's own sends (host side) or
@@ -1321,11 +1325,44 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           break;
         }
         case 'VC_PEER': {
+          // The claimed sender must match the transport peer. Otherwise a
+          // guest could add an arbitrary peer id to the voice-call mesh.
+          if (msg.senderId !== fromPeerId) break;
+          const selfReport = msg.peerId === msg.senderId;
+          const peerIsParticipant = participantsRef.current.some(
+            (p) => p.peerId === msg.peerId
+          );
+          if (isHost) {
+            if (fromPeerId !== myId) {
+              // A guest may only announce itself, and only a current
+              // participant. Departures are handled locally by the host; a
+              // guest must not remove an arbitrary peer from the call.
+              if (!selfReport) break;
+              if (msg.inVc && !peerIsParticipant) break;
+            }
+          } else if (isFromHostAuthority(fromPeerId)) {
+            // Host-relayed state is authoritative for any target. A true entry
+            // still has to refer to someone on the roster; a false entry may
+            // clean up a peer that has already left it.
+            if (msg.inVc && !peerIsParticipant) break;
+          } else {
+            // Other guests may only report their own membership.
+            if (!selfReport) break;
+            if (msg.inVc && !peerIsParticipant) break;
+          }
           const next = new Set(vcPeersRef.current);
           if (msg.inVc) next.add(msg.peerId);
           else next.delete(msg.peerId);
           vcPeersRef.current = next;
           setVcPeers(next);
+          if (isHost && fromPeerId !== myId) {
+            verifiedVcPeer = {
+              type: 'VC_PEER',
+              peerId: msg.peerId,
+              inVc: msg.inVc,
+              senderId,
+            };
+          }
           break;
         }
         case 'CHAT_MESSAGE': {
@@ -1394,9 +1431,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
-        msg.type === 'VC_PEER'
+        msg.type === 'VC_PEER' &&
+        verifiedVcPeer
       ) {
-        broadcast(msg);
+        broadcast(verifiedVcPeer);
       }
       if (
         relayGuestCommands &&
