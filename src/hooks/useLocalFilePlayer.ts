@@ -230,6 +230,8 @@ export function useLocalFilePlayer(
     const onPlay = () => {
       lastKnownPlayingRef.current = true;
       setNeedsGesture(false);
+      // Leaving the ended state by playing again clears the "ended" banner.
+      if (mountedRef.current) setEndedSuppressed(false);
       emit({ kind: 'PLAY', currentTime: el.currentTime || 0 });
       clearCommandSuppression();
     };
@@ -250,10 +252,14 @@ export function useLocalFilePlayer(
     const onSeeking = () => {
       seekingRef.current = true;
       seekStartedAtRef.current = Date.now();
+      // A seek away from the ended position clears the banner, but the
+      // `ended` event itself (which also reports seeking) must not.
+      if (el.ended === false && mountedRef.current) setEndedSuppressed(false);
     };
 
     const onSeeked = () => {
       seekingRef.current = false;
+      if (el.ended === false && mountedRef.current) setEndedSuppressed(false);
       if (seekStartedAtRef.current > 0) {
         lastSeekRecoveryMsRef.current = Math.max(
           0,

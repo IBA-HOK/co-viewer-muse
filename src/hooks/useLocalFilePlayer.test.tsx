@@ -281,6 +281,35 @@ describe('useLocalFilePlayer · end handling and autoplay', () => {
     expect(latest!.endedSuppressed).toBe(true);
   });
 
+  it('clears the suppressed-ended flag when seeking away from the end', () => {
+    const { video } = mountHook({ suppressEnd: true });
+    act(() => video.dispatchEvent(new Event('ended')));
+    expect(latest!.endedSuppressed).toBe(true);
+
+    setMediaState(video, { currentTime: 0, ended: false });
+    act(() => video.dispatchEvent(new Event('seeking')));
+    expect(latest!.endedSuppressed).toBe(false);
+
+    // Reaching the end again arms the flag once more.
+    setMediaState(video, { currentTime: 60, ended: true });
+    act(() => video.dispatchEvent(new Event('ended')));
+    expect(latest!.endedSuppressed).toBe(true);
+
+    setMediaState(video, { currentTime: 30, ended: false });
+    act(() => video.dispatchEvent(new Event('seeked')));
+    expect(latest!.endedSuppressed).toBe(false);
+  });
+
+  it('clears the suppressed-ended flag when playback starts again', () => {
+    const { video } = mountHook({ suppressEnd: true });
+    act(() => video.dispatchEvent(new Event('ended')));
+    expect(latest!.endedSuppressed).toBe(true);
+
+    setMediaState(video, { currentTime: 0, paused: false, ended: false });
+    act(() => video.dispatchEvent(new Event('play')));
+    expect(latest!.endedSuppressed).toBe(false);
+  });
+
   it('sets needsGesture when play() is rejected by the autoplay policy', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
       Object.assign(new Error('blocked'), { name: 'NotAllowedError' })
