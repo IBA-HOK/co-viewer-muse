@@ -524,14 +524,17 @@ export function parseMediaInput(raw: string): ParsedMedia | null {
     /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
   );
   if (ytIdMatch) return { platform: 'youtube', videoId: ytIdMatch[1] };
-  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return { platform: 'youtube', videoId: s };
 
   // Niconico
   const nicoMatch = s.match(
     /(?:nicovideo\.jp\/watch\/|embed\.nicovideo\.jp\/watch\/|nico\.ms\/(?:watch\/)?)([a-z]{2}[0-9]+)/
   );
   if (nicoMatch) return { platform: 'niconico', videoId: nicoMatch[1] };
+
+  // Raw Niconico IDs such as `sm123456789` are 11 characters long, so they
+  // must be classified before the generic 11-character YouTube ID fallback.
   if (/^(sm|nm|so)[0-9]+$/.test(s)) return { platform: 'niconico', videoId: s };
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return { platform: 'youtube', videoId: s };
 
   return null;
 }

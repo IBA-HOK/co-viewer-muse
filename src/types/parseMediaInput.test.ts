@@ -1,0 +1,57 @@
+import { describe, it, expect } from 'vitest';
+import { parseMediaInput } from './index';
+
+describe('parseMediaInput raw Niconico IDs', () => {
+  it('treats 11-character sm/nm/so IDs as Niconico', () => {
+    expect(parseMediaInput('sm123456789')).toEqual({
+      platform: 'niconico',
+      videoId: 'sm123456789',
+    });
+    expect(parseMediaInput('nm123456789')).toEqual({
+      platform: 'niconico',
+      videoId: 'nm123456789',
+    });
+    expect(parseMediaInput('so123456789')).toEqual({
+      platform: 'niconico',
+      videoId: 'so123456789',
+    });
+  });
+
+  it('keeps shorter Niconico raw IDs as Niconico', () => {
+    expect(parseMediaInput('sm9')).toEqual({ platform: 'niconico', videoId: 'sm9' });
+    expect(parseMediaInput('sm12345678')).toEqual({
+      platform: 'niconico',
+      videoId: 'sm12345678',
+    });
+  });
+
+  it('keeps a raw 11-character YouTube ID as YouTube', () => {
+    expect(parseMediaInput('dQw4w9WgXcQ')).toEqual({
+      platform: 'youtube',
+      videoId: 'dQw4w9WgXcQ',
+    });
+  });
+});
+
+describe('parseMediaInput URLs', () => {
+  it('parses explicit Niconico URLs as Niconico', () => {
+    expect(parseMediaInput('https://www.nicovideo.jp/watch/sm123456789')).toEqual({
+      platform: 'niconico',
+      videoId: 'sm123456789',
+    });
+  });
+
+  it('parses explicit YouTube URLs as YouTube', () => {
+    expect(parseMediaInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toEqual({
+      platform: 'youtube',
+      videoId: 'dQw4w9WgXcQ',
+    });
+  });
+
+  it('trims surrounding whitespace before parsing', () => {
+    expect(parseMediaInput('  sm123456789  ')).toEqual({
+      platform: 'niconico',
+      videoId: 'sm123456789',
+    });
+  });
+});
