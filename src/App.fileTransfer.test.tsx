@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   sendTo: vi.fn(),
   peerTransport: null as unknown as Record<string, unknown>,
   mqttTransport: null as unknown as Record<string, unknown>,
+  mqttOptions: null as unknown as { enabled?: boolean },
   transferOptions: [] as UseFileTransferOptions[],
   playerProps: null as unknown as { localTransferEnabled?: boolean } | null,
 }));
@@ -19,7 +20,10 @@ vi.mock('./hooks/usePeer', () => ({
 }));
 
 vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: () => mocks.mqttTransport,
+  useMqttTransport: (options: { enabled?: boolean }) => {
+    mocks.mqttOptions = options;
+    return mocks.mqttTransport;
+  },
 }));
 
 vi.mock('./hooks/useFileTransfer', () => ({
@@ -101,6 +105,7 @@ describe('App · file transfer follows the selected sync transport', () => {
     mocks.sendTo.mockReset();
     mocks.transferOptions = [];
     mocks.playerProps = null;
+    mocks.mqttOptions = null;
     mocks.peerTransport = makeTransport('star');
     mocks.mqttTransport = makeTransport('bus', false);
     (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'mqtt';
@@ -122,6 +127,7 @@ describe('App · file transfer follows the selected sync transport', () => {
       vi.advanceTimersByTime(5_000);
     });
 
+    expect(mocks.mqttOptions?.enabled).toBe(false);
     expect(latestTransferEnabled()).toBe(true);
     expect(mocks.playerProps?.localTransferEnabled).toBe(true);
   });

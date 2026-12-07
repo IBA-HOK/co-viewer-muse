@@ -106,6 +106,15 @@ describe('useMqttTransport', () => {
 
     const client = getMockClient();
     rerender({ enabled: false });
+
+    const presenceCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${result.current.roomId}/presence`
+    );
+    expect(presenceCalls).toHaveLength(1);
+    const [, presencePayload] = presenceCalls[0] as [string, string];
+    expect(JSON.parse(presencePayload)).toEqual({ peerId: result.current.myId, online: false });
+    expect(client.end).toHaveBeenCalledWith(true);
+
     client.publish.mockClear();
 
     const msg: SyncMessage = {
@@ -121,7 +130,6 @@ describe('useMqttTransport', () => {
 
     expect(result.current.connected).toBe(false);
     expect(client.publish).not.toHaveBeenCalled();
-    expect(client.end).toHaveBeenCalled();
   });
 
   it('broadcast QUEUE_UPDATE with qos1 retain true to state topic', () => {

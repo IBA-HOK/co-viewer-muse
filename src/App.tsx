@@ -175,6 +175,8 @@ export default function App() {
   // retained messages, so callback routing is gated by this ref.
   const selectedSyncTransportRef = useRef<TransportKind>('peerjs');
   const mqttFallbackRef = useRef(false);
+  const [mqttFallback, setMqttFallback] = useState(false);
+  mqttFallbackRef.current = mqttFallback;
 
   const roomSyncRef = useRef<ReturnType<typeof useRoomSync> | null>(null);
   const handlePeerMessage = useCallback((msg: SyncMessage, fromPeerId: string) => {
@@ -191,7 +193,7 @@ export default function App() {
   const mqttTransport = useMqttTransport({
     roomIdFromUrl,
     displayName: confirmedNickname,
-    enabled: transportKind === 'mqtt',
+    enabled: transportKind === 'mqtt' && !mqttFallback,
     onMessage: handleMqttMessage,
     onGuestConnected: (peerId, name) => {
       if (selectedSyncTransportRef.current !== 'mqtt') return;
@@ -243,9 +245,6 @@ export default function App() {
       roomSyncRef.current?.onGuestReady();
     },
   });
-
-  const [mqttFallback, setMqttFallback] = useState(false);
-  mqttFallbackRef.current = mqttFallback;
 
   useEffect(() => {
     if (transportKind !== 'mqtt' || mqttFallback) return;
