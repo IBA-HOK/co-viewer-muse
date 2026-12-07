@@ -23,10 +23,12 @@ export interface UseLocalFilePlayerResult extends PlayerController {
 
 /** A measured seek recovery stays relevant for this long. */
 const SEEK_RECOVERY_TTL_MS = 120000;
-/** Safety net for a load that never completes (no loadedmetadata). */
+/** Safety net for a load that never completes (no loadedmetadata / canplay). */
 const LOAD_SUPPRESSION_MS = 8000;
 /** Do not leave a queued play/pause echo armed forever. */
 const COMMAND_SUPPRESSION_MS = 1200;
+/** Do not leave a programmatic seek echo armed if `seeked` never arrives. */
+const SEEK_ECHO_SUPPRESSION_MS = 2000;
 
 function describeMediaError(el: HTMLVideoElement): string {
   const code = el.error?.code;
@@ -68,9 +70,18 @@ export function useLocalFilePlayer(
   const pendingPlayRef = useRef(false);
   const mountedRef = useRef(true);
 
-  /** Suppresses the programmatic-event echo after load / seek / remote play. */
-  const suppressRef = useRef(false);
-  const suppressTimerRef = useRef<number | null>(null);
+  /**
+   * Suppresses play / pause / seek echoes only until the media is ready.
+   * Once `loadedmetadata` / `canplay` fires, user actions pass through.
+   */
+  const loadSuppressRef = useRef(false);
+  const loadSuppressTimerRef = useRef<number | null>(null);
+  /** Suppresses the echo of a remote play / pause command. */
+  const commandSuppressRef = useRef(false);
+  const commandSuppressTimerRef = useRef<number | null>(null);
+  /** Suppresses only the `seeked` echo of a programmatic seek. */
+  const seekEchoSuppressRef = useRef(false);
+  const seekEchoTimerRef = useRef<number | null>(null);
 
   const seekingRef = useRef(false);
   /** Last observed playhead / playing state, kept across a URL swap. */
@@ -80,44 +91,89 @@ export function useLocalFilePlayer(
   const lastSeekRecoveryMsRef = useRef(0);
   const seekRecoveryAtRef = useRef(0);
 
-  const clearSuppressionTimer = useCallback(() => {
-    if (suppressTimerRef.current != null) {
-      window.clearTimeout(suppressTimerRef.current);
-      suppressTimerRef.current = null;
+  const clearLoadSuppression = useCallback(() => {
+    if (loadSuppressTimerRef.current != null) {
+      window.clearTimeout(loadSuppressTimerRef.current);
+      loadSuppressTimerRef.current = null;
     }
+    loadSuppressRef.current = false;
+  }, []);
+
+  const armLoadSuppression = useCallback((ms: number) => {
+    loadSuppressRef.current = true;
+    if (loadSuppressTimerRef.current != null) {
+      window.clearTimeout(loadSuppressTimerRef.current);
+    }
+    loadSuppressTimerRef.current = window.setTimeout(() => {
+      loadSuppressTimerRef.current = null;
+      loadSuppressRef.current = false;
+    }, ms);
+  }, []);
+
+  const clearCommandSuppression = useCallback(() => {
+    if (commandSuppressTimerRef.current != null) {
+      window.clearTimeout(commandSuppressTimerRef.current);
+      commandSuppressTimerRef.current = null;
+    }
+    commandSuppressRef.current = false;
+  }, []);
+
+  const armCommandSuppression = useCallback((ms: number) => {
+    commandSuppressRef.current = true;
+    if (commandSuppressTimerRef.current != null) {
+      window.clearTimeout(commandSuppressTimerRef.current);
+    }
+    commandSuppressTimerRef.current = window.setTimeout(() => {
+      commandSuppressTimerRef.current = null;
+      commandSuppressRef.current = false;
+    }, ms);
+  }, []);
+
+  const clearSeekEchoSuppression = useCallback(() => {
+    if (seekEchoTimerRef.current != null) {
+      window.clearTimeout(seekEchoTimerRef.current);
+      seekEchoTimerRef.current = null;
+    }
+    seekEchoSuppressRef.current = false;
+  }, []);
+
+  const armSeekEchoSuppression = useCallback((ms: number) => {
+    seekEchoSuppressRef.current = true;
+    if (seekEchoTimerRef.current != null) {
+      window.clearTimeout(seekEchoTimerRef.current);
+    }
+    seekEchoTimerRef.current = window.setTimeout(() => {
+      seekEchoTimerRef.current = null;
+      seekEchoSuppressRef.current = false;
+    }, ms);
   }, []);
 
   const clearSuppression = useCallback(() => {
-    suppressRef.current = false;
-    clearSuppressionTimer();
-  }, [clearSuppressionTimer]);
-
-  const armSuppression = useCallback(
-    (ms: number) => {
-      suppressRef.current = true;
-      clearSuppressionTimer();
-      suppressTimerRef.current = window.setTimeout(() => {
-        suppressTimerRef.current = null;
-        suppressRef.current = false;
-      }, ms);
-    },
-    [clearSuppressionTimer]
-  );
+    clearLoadSuppression();
+    clearCommandSuppression();
+    clearSeekEchoSuppression();
+  }, [clearCommandSuppression, clearLoadSuppression, clearSeekEchoSuppression]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearSuppressionTimer();
+      clearLoadSuppression();
+      clearCommandSuppression();
+      clearSeekEchoSuppression();
     };
-  }, [clearSuppressionTimer]);
+  }, [clearCommandSuppression, clearLoadSuppression, clearSeekEchoSuppression]);
 
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
 
     const emit = (event: LocalPlayerEvent) => {
-      if (optsRef.current.isRemoteSyncingRef.current || suppressRef.current) {
+      if (
+        optsRef.current.isRemoteSyncingRef.current ||
+        loadSuppressRef.current ||
+        commandSuppressRef.current
+      ) {
         return;
       }
       optsRef.current.onLocalEvent(event);
@@ -131,21 +187,22 @@ export function useLocalFilePlayer(
       if (pending != null) {
         pendingSeekRef.current = null;
         try {
+          // Suppress only the `seeked` echo of this programmatic jump.
+          armSeekEchoSuppression(SEEK_ECHO_SUPPRESSION_MS);
           el.currentTime = pending;
-          // The seeked event is the echo of this programmatic jump.
-          armSuppression(LOAD_SUPPRESSION_MS);
         } catch {
-          clearSuppression();
+          clearSeekEchoSuppression();
         }
-      } else {
-        // Keep a short window so a remote play(), issued just after the load,
-        // cannot broadcast a PLAY echo once the 400ms sync flag expires.
-        armSuppression(COMMAND_SUPPRESSION_MS);
       }
+      // The media is ready: user play / pause must no longer be suppressed as
+      // part of the load.
+      clearLoadSuppression();
       // A play() issued while the file was still loading (e.g. a sync
       // correction that beat loadedmetadata) is replayed now.
       if (pendingPlayRef.current) {
         pendingPlayRef.current = false;
+        // The replayed play is programmatic, so ignore its echo as well.
+        armCommandSuppression(COMMAND_SUPPRESSION_MS);
         try {
           void (el.play() as Promise<void> | undefined)?.catch?.(
             (err: unknown) => {
@@ -164,14 +221,17 @@ export function useLocalFilePlayer(
     };
 
     const onCanPlay = () => {
-      if (mountedRef.current) setReady(true);
+      if (!mountedRef.current) return;
+      setReady(true);
+      // Playback is usable; user play / pause is no longer a load echo.
+      clearLoadSuppression();
     };
 
     const onPlay = () => {
       lastKnownPlayingRef.current = true;
       setNeedsGesture(false);
       emit({ kind: 'PLAY', currentTime: el.currentTime || 0 });
-      clearSuppression();
+      clearCommandSuppression();
     };
 
     const onPause = () => {
@@ -179,7 +239,7 @@ export function useLocalFilePlayer(
       // `ended` fires after the final pause; do not report a spurious PAUSE.
       if (el.ended) return;
       emit({ kind: 'PAUSE', currentTime: el.currentTime || 0 });
-      clearSuppression();
+      clearCommandSuppression();
     };
 
     const onTimeUpdate = () => {
@@ -202,9 +262,9 @@ export function useLocalFilePlayer(
         seekRecoveryAtRef.current = Date.now();
         seekStartedAtRef.current = 0;
       }
-      const wasProgrammatic = suppressRef.current;
-      clearSuppression();
-      if (!wasProgrammatic) {
+      const wasProgrammaticSeek = seekEchoSuppressRef.current;
+      clearSeekEchoSuppression();
+      if (!wasProgrammaticSeek) {
         emit({ kind: 'SEEK', currentTime: el.currentTime || 0 });
       }
     };
@@ -251,7 +311,14 @@ export function useLocalFilePlayer(
       el.removeEventListener('error', onError);
       clearSuppression();
     };
-  }, [armSuppression, clearSuppression]);
+  }, [
+    armCommandSuppression,
+    armSeekEchoSuppression,
+    clearCommandSuppression,
+    clearLoadSuppression,
+    clearSeekEchoSuppression,
+    clearSuppression,
+  ]);
 
   const loadMedia = useCallback(
     (videoId: string) => {
@@ -290,7 +357,8 @@ export function useLocalFilePlayer(
       setNeedsGesture(false);
       pendingSeekRef.current = resumeAt;
       pendingPlayRef.current = resumePlaying;
-      armSuppression(LOAD_SUPPRESSION_MS);
+      clearSuppression();
+      armLoadSuppression(LOAD_SUPPRESSION_MS);
       try {
         el.src = url;
         el.load();
@@ -298,7 +366,7 @@ export function useLocalFilePlayer(
         setError('ファイルを読み込めませんでした。もう一度ファイルを選択してください。');
       }
     },
-    [armSuppression]
+    [armLoadSuppression, clearSuppression]
   );
 
   const play = useCallback(() => {
@@ -309,7 +377,7 @@ export function useLocalFilePlayer(
       return;
     }
     if (optsRef.current.isRemoteSyncingRef.current) {
-      armSuppression(COMMAND_SUPPRESSION_MS);
+      armCommandSuppression(COMMAND_SUPPRESSION_MS);
     }
     try {
       const promise = el.play() as Promise<void> | undefined;
@@ -324,21 +392,21 @@ export function useLocalFilePlayer(
     } catch {
       // `play()` can throw synchronously when the source is not ready.
     }
-  }, [armSuppression]);
+  }, [armCommandSuppression]);
 
   const pause = useCallback(() => {
     const el = mediaRef.current;
     if (!el) return;
     pendingPlayRef.current = false;
     if (optsRef.current.isRemoteSyncingRef.current) {
-      armSuppression(COMMAND_SUPPRESSION_MS);
+      armCommandSuppression(COMMAND_SUPPRESSION_MS);
     }
     try {
       el.pause();
     } catch {
       // ignore
     }
-  }, [armSuppression]);
+  }, [armCommandSuppression]);
 
   const seekTo = useCallback(
     (seconds: number) => {
@@ -350,15 +418,15 @@ export function useLocalFilePlayer(
         pendingSeekRef.current = target;
         return;
       }
-      armSuppression(LOAD_SUPPRESSION_MS);
+      armSeekEchoSuppression(SEEK_ECHO_SUPPRESSION_MS);
       try {
         el.currentTime = target;
       } catch {
         pendingSeekRef.current = target;
-        clearSuppression();
+        clearSeekEchoSuppression();
       }
     },
-    [armSuppression, clearSuppression]
+    [armSeekEchoSuppression, clearSeekEchoSuppression]
   );
 
   const getCurrentTime = useCallback(() => {

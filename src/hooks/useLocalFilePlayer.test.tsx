@@ -188,6 +188,40 @@ describe('useLocalFilePlayer · load and playback', () => {
   });
 });
 
+describe('useLocalFilePlayer · load suppression scope (#100)', () => {
+  it('reports a user pause 1.5s after a load with a pending seek', () => {
+    vi.useFakeTimers();
+    const { video, onLocalEvent } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+    setMediaState(video, { readyState: 0 });
+    act(() => latest!.seekTo(42));
+    setMediaState(video, { readyState: 1 });
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+
+    setMediaState(video, { currentTime: 42, paused: true });
+    act(() => video.dispatchEvent(new Event('pause')));
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PAUSE',
+      currentTime: 42,
+    });
+  });
+
+  it('does not report a pause that fires before loadedmetadata', () => {
+    const { video, onLocalEvent } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+
+    setMediaState(video, { currentTime: 3, paused: true });
+    act(() => video.dispatchEvent(new Event('pause')));
+
+    expect(onLocalEvent).not.toHaveBeenCalled();
+  });
+});
+
 describe('useLocalFilePlayer · drift-guard signals', () => {
   it('measures seek recovery between seeking and seeked', () => {
     vi.useFakeTimers();
