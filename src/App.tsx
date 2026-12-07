@@ -641,8 +641,12 @@ export default function App() {
       ? localPending
       : null;
 
-  /** v1 file distribution is PeerJS-only; MQTT keeps the manual select flow. */
-  const fileTransferEnabled = transportKind === 'peerjs';
+  /**
+   * File distribution needs a binary side channel. The selected star transport
+   * (PeerJS, including the MQTT fallback) has one; the MQTT bus does not, so it
+   * keeps the manual per-device file selection flow.
+   */
+  const fileTransferEnabled = (transport.topology ?? 'star') === 'star';
 
   const hasLocalFile = useCallback((videoId: string) => {
     // A streaming preview / MSE entry has `file: null`: it is not yet the
