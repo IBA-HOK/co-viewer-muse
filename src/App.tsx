@@ -21,6 +21,7 @@ import {
   createLocalMediaId,
   matchLocalFile,
   probeLocalMedia,
+  verifyLocalMediaIntegrity,
   type LocalMatchResult,
 } from './localFile';
 import { useFileTransfer, type CurrentLocalFile } from './hooks/useFileTransfer';
@@ -524,7 +525,42 @@ export default function App() {
       if (!hostItem?.local) return;
       try {
         const meta = await probeLocalMedia(file);
-        const match = matchLocalFile(hostItem.local, meta);
+        // The host shares a sampled fingerprint with the metadata. Verify the
+        // selected bytes when it is available so a same-size / duration / name
+        // re-encode is not accepted as the host's file. Empty files keep the
+        // metadata-only behaviour (the fingerprint cannot match them).
+        let integrityUnverified = false;
+        if (hostItem.local.integrity && file.size > 0) {
+          try {
+            const integrityOk = await verifyLocalMediaIntegrity(
+              file,
+              hostItem.local.integrity
+            );
+            if (!integrityOk) {
+              setLocalErrors((prev) => ({
+                ...prev,
+                [videoId]:
+                  'ホストのファイルと内容が一致しません。別のファイルを選択してください。',
+              }));
+              setLocalPending((pending) =>
+                pending && pending.videoId === videoId ? null : pending
+              );
+              return;
+            }
+          } catch {
+            // Hashing is unavailable (old browser / insecure context). Fall
+            // back to the metadata comparison instead of blocking selection.
+            integrityUnverified = true;
+          }
+        }
+        let match = matchLocalFile(hostItem.local, meta);
+        if (integrityUnverified) {
+          const warning = '内容を照合できないためメタデータで判定しました。';
+          match = {
+            ...match,
+            message: match.message ? `${match.message}\n${warning}` : warning,
+          };
+        }
         if (!match.canBind) {
           setLocalErrors((prev) => ({
             ...prev,
