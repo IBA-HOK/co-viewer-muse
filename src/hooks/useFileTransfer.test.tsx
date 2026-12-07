@@ -7,7 +7,7 @@ import { useFileTransfer, type CurrentLocalFile } from './useFileTransfer';
 import { computeLocalMediaIntegrity } from '../localFile';
 import type { TransportFileChannel } from '../transport/types';
 import type { LocalMediaMeta } from '../types';
-import { FILE_CHANNEL_LABEL } from '../transfer/fileTransfer';
+import { encodeChunkFrame, FILE_CHANNEL_LABEL } from '../transfer/fileTransfer';
 
 type Listener = (event: {
   kind: 'open' | 'close' | 'data';
@@ -18,6 +18,7 @@ type Listener = (event: {
 interface FakeChannel extends TransportFileChannel {
   connected: boolean;
   delivered: unknown[];
+  sent: Array<{ peerId: string; data: unknown }>;
 }
 
 /**
@@ -28,9 +29,11 @@ function createChannelPair(): {
   host: FakeChannel;
   guest: FakeChannel;
   connect: () => void;
+  emitData: (side: 'host' | 'guest', peerId: string, data: unknown) => void;
 } {
   const listeners = { host: new Set<Listener>(), guest: new Set<Listener>() };
   const delivered: unknown[] = [];
+  const sent: Array<{ peerId: string; data: unknown }> = [];
   const emit = (side: 'host' | 'guest', event: Parameters<Listener>[0]) => {
     for (const listener of [...listeners[side]]) listener(event);
   };
@@ -43,6 +46,7 @@ function createChannelPair(): {
     return {
       connected,
       delivered,
+      sent,
       open() {
         if (connected) return;
         connected = true;
@@ -51,9 +55,10 @@ function createChannelPair(): {
           emit('guest', { kind: 'open', peerId: 'host-1' });
         });
       },
-      send(_peerId: string, data: unknown) {
+      send(peerId: string, data: unknown) {
         if (!connected) return false;
         delivered.push(data);
+        sent.push({ peerId, data });
         queueMicrotask(() => {
           emit(other, { kind: 'data', peerId: senderId, data });
         });
@@ -83,6 +88,9 @@ function createChannelPair(): {
       connected = true;
       emit('host', { kind: 'open', peerId: 'guest-1' });
       emit('guest', { kind: 'open', peerId: 'host-1' });
+    },
+    emitData: (side, peerId, data) => {
+      emit(side, { kind: 'data', peerId, data });
     },
   };
 }
@@ -272,6 +280,140 @@ describe('useFileTransfer', () => {
 
     act(() => guest.unmount());
   });
+
+  it('ignores file control and chunk traffic from non-host peers', async () => {
+    const { file, meta } = await makeLocalFile();
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived,
+        onStreamingReady,
+        maxBytes: 1024 * 1024,
+      })
+    );
+
+    act(() => channels.guest.open());
+
+    const attackerOffer = {
+      type: 'FILE_OFFER',
+      transferId: 1,
+      videoId: 'local-abcdefgh',
+      meta,
+      totalBytes: file.size,
+      integrity: meta.integrity,
+    };
+    act(() => channels.emitData('guest', 'attacker-1', attackerOffer));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // No accept (or cancel) was ever sent back to the attacker.
+    expect(channels.guest.sent).toHaveLength(0);
+    expect(onFileReceived).not.toHaveBeenCalled();
+    expect(onStreamingReady).not.toHaveBeenCalled();
+
+    // The host is still served normally: offer, chunks and FILE_END verify.
+    act(() => {
+      channels.host.send('guest-1', { ...attackerOffer, transferId: 2 });
+    });
+    await waitFor(() => {
+      expect(
+        channels.guest.sent.some(
+          (message) =>
+            message.peerId === 'host-1' &&
+            (message.data as { type?: string }).type === 'FILE_ACCEPT'
+        )
+      ).toBe(true);
+    });
+    const bytes = await file.arrayBuffer();
+    act(() => {
+      channels.host.send('guest-1', encodeChunkFrame(2, 0, bytes));
+      channels.host.send('guest-1', { type: 'FILE_END', transferId: 2 });
+    });
+    await waitFor(
+      () => {
+        expect(onFileReceived).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 10000 }
+    );
+    expect(onStreamingReady).not.toHaveBeenCalled();
+
+    act(() => guest.unmount());
+  }, 15000);
+
+  it('serves FILE_REQUEST only to peers in the room', async () => {
+    const { file, meta } = await makeLocalFile();
+    const currentLocal: CurrentLocalFile = {
+      videoId: 'local-abcdefgh',
+      file,
+      meta,
+    };
+    const channels = createChannelPair();
+    const host = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: true,
+        myId: 'host-1',
+        hostPeerId: 'host-1',
+        peers: ['guest-1'],
+        currentLocal,
+        activeVideoId: null,
+        hasLocalFile: () => false,
+        channel: channels.host,
+        onFileReceived: vi.fn(),
+        createPreview: async () => null,
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const isOfferTo = (peerId: string): boolean =>
+      channels.host.sent.some(
+        (message) =>
+          message.peerId === peerId &&
+          (message.data as { type?: string }).type === 'FILE_OFFER'
+      );
+
+    act(() => channels.host.open());
+    await waitFor(() => expect(isOfferTo('guest-1')).toBe(true));
+    channels.host.sent.length = 0;
+
+    act(() => {
+      channels.emitData('host', 'guest-1', {
+        type: 'FILE_REQUEST',
+        videoId: 'local-abcdefgh',
+      });
+    });
+    await waitFor(() => expect(isOfferTo('guest-1')).toBe(true));
+
+    channels.host.sent.length = 0;
+    act(() => {
+      channels.emitData('host', 'stranger-1', {
+        type: 'FILE_REQUEST',
+        videoId: 'local-abcdefgh',
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    // Neither an offer nor a chunk was addressed to the stranger.
+    expect(
+      channels.host.sent.filter((message) => message.peerId === 'stranger-1')
+    ).toHaveLength(0);
+
+    act(() => host.unmount());
+  }, 15000);
 
   it('exposes the dedicated label for the PeerJS channel', () => {
     expect(FILE_CHANNEL_LABEL).toBe('co-viewer-file-v1');

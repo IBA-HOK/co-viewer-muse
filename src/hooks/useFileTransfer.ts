@@ -611,10 +611,19 @@ export function useFileTransfer(
     (peerId: string, data: unknown) => {
       const currentOpts = optsRef.current;
 
+      // Guests only trust the dedicated file channel from their host. Anyone
+      // else who opens a labelled connection (e.g. another guest) must not be
+      // able to offer files or manipulate an in-flight transfer.
+      if (!currentOpts.isHost) {
+        const hostId = currentOpts.hostPeerId;
+        if (!hostId || peerId !== hostId) return;
+      }
+
       if (isFileControlMessage(data)) {
         if (currentOpts.isHost) {
           switch (data.type) {
             case 'FILE_ACCEPT': {
+              if (!currentOpts.peers.includes(peerId)) break;
               const entry = Array.from(outgoingRef.current.values()).find(
                 (candidate) =>
                   candidate.transferId === data.transferId &&
@@ -627,6 +636,7 @@ export function useFileTransfer(
               break;
             }
             case 'FILE_CANCEL': {
+              if (!currentOpts.peers.includes(peerId)) break;
               const entry = Array.from(outgoingRef.current.values()).find(
                 (candidate) => candidate.transferId === data.transferId
               );
@@ -636,6 +646,7 @@ export function useFileTransfer(
               break;
             }
             case 'FILE_REQUEST': {
+              if (!currentOpts.peers.includes(peerId)) break;
               const local = currentOpts.currentLocal;
               if (!local || local.videoId !== data.videoId) break;
               const preview = previewCacheRef.current;
