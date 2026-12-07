@@ -397,6 +397,10 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
         if (isHostRef.current) {
           guestConnsRef.current.delete(conn.peer);
           guestJoinedFiredRef.current.delete(conn.peer);
+          // A not-yet-open guest may have queued room state that must not be
+          // replayed if the same peer reconnects. Guest '__host__' queues are
+          // intentionally kept so messages survive a host disconnect.
+          pendingQueueRef.current.delete(conn.peer);
           cbRef.current.onGuestDisconnected(conn.peer);
         } else {
           clearConnectTimer();

@@ -405,6 +405,111 @@ describe('usePeer · stale DataConnection identity guards', () => {
   });
 });
 
+describe('usePeer · pending queue lifecycle', () => {
+  beforeEach(() => {
+    peerMock.MockPeer.instances.length = 0;
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('host discards the pending queue when a not-yet-open guest conn closes', () => {
+    const opts = makeOptions(null);
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'host-1'));
+
+    const conn1 = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', conn1));
+
+    const stale = makeMsg(5);
+    act(() => result.current.sendTo('guest-1', stale));
+    expect(conn1.send).not.toHaveBeenCalled();
+
+    act(() => conn1.emit('close'));
+    expect(opts.onGuestDisconnected).toHaveBeenCalledTimes(1);
+    expect(opts.onGuestDisconnected).toHaveBeenCalledWith('guest-1');
+
+    const conn2 = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', conn2));
+    act(() => openConn(conn2));
+
+    // The state queued for the closed connection is not replayed.
+    expect(conn2.send).not.toHaveBeenCalled();
+
+    const fresh = makeMsg(6);
+    act(() => result.current.sendTo('guest-1', fresh));
+    expect(conn2.send).toHaveBeenCalledTimes(1);
+    expect(conn2.send).toHaveBeenCalledWith(fresh);
+  });
+
+  it('host keeps the new queue when open/close arrives late from a replaced guest conn', () => {
+    const opts = makeOptions(null);
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'host-1'));
+
+    const conn1 = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', conn1));
+
+    const conn2 = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', conn2));
+
+    const queued = makeMsg(7);
+    act(() => result.current.sendTo('guest-1', queued));
+
+    act(() => {
+      openConn(conn1);
+      conn1.emit('close');
+    });
+
+    expect(opts.onGuestDisconnected).not.toHaveBeenCalled();
+    expect(opts.onGuestConnected).toHaveBeenCalledTimes(1);
+
+    act(() => openConn(conn2));
+    expect(conn2.send).toHaveBeenCalledTimes(1);
+    expect(conn2.send).toHaveBeenCalledWith(queued);
+    expect(conn1.send).not.toHaveBeenCalled();
+  });
+
+  it('guest keeps the host queue when the host conn closes and flushes it on reconnect', () => {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+    const conn1 = peer.connections[0];
+
+    const queued = makeMsg(8);
+    act(() => result.current.broadcast(queued));
+    expect(conn1.send).not.toHaveBeenCalled();
+
+    act(() => conn1.emit('close'));
+    expect(opts.onHostDisconnected).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.reconnect());
+    const conn2 = peer.connections[1];
+    act(() => openConn(conn2));
+
+    expect(conn2.send).toHaveBeenCalledTimes(1);
+    expect(conn2.send).toHaveBeenCalledWith(queued);
+  });
+});
+
 describe('usePeer · host incoming connection timeout', () => {
   beforeEach(() => {
     peerMock.MockPeer.instances.length = 0;
