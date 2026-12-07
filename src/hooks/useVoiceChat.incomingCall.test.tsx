@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import type { MediaConnection } from 'peerjs';
+import { useVoiceChat, type UseVoiceChatResult } from './useVoiceChat';
+import type { UsePeerResult } from './usePeer';
+import type { UseRoomSyncResult } from './useRoomSync';
+
+// jsdom has no AudioWorkletNode; the noise-suppressor module subclasses it at import time.
+vi.mock('@sapphi-red/web-noise-suppressor', () => ({
+  RnnoiseWorkletNode: class {},
+  loadRnnoise: vi.fn(() => Promise.reject(new Error('rnnoise unavailable'))),
+}));
+
+const originalMediaDevices = Object.getOwnPropertyDescriptor(
+  navigator,
+  'mediaDevices'
+);
+
+class FakeAudioNode {
+  connect = vi.fn();
+  disconnect = vi.fn();
+}
+
+class FakeAudioContext {
+  state = 'running';
+  destination = {};
+  resume = vi.fn(() => Promise.resolve());
+  close = vi.fn(() => Promise.resolve());
+  createGain() {
+    return Object.assign(new FakeAudioNode(), { gain: { value: 1 } });
+  }
+  createMediaStreamSource() {
+    return new FakeAudioNode();
+  }
+  createMediaStreamDestination() {
+    return Object.assign(new FakeAudioNode(), {
+      stream: {
+        getTracks: () => [],
+        getAudioTracks: () => [],
+      },
+    });
+  }
+  createAnalyser() {
+    return Object.assign(new FakeAudioNode(), {
+      fftSize: 256,
+      getByteTimeDomainData: vi.fn((buf: Uint8Array) => buf.fill(128)),
+    });
+  }
+}
+
+function makeTrack() {
+  return {
+    kind: 'audio',
+    enabled: true,
+    readyState: 'live',
+    stop: vi.fn(),
+  } as unknown as MediaStreamTrack;
+}
+
+function makeStream(tracks: MediaStreamTrack[]) {
+  return {
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks,
+  } as unknown as MediaStream;
+}
+
+function makePeer(opts: {
+  isHost: boolean;
+  myId: string;
+  roomId: string;
+}): UsePeerResult {
+  return {
+    isHost: opts.isHost,
+    myId: opts.myId,
+    roomId: opts.roomId,
+    connected: true,
+    broadcast: vi.fn(),
+    sendTo: vi.fn(),
+    callPeer: vi.fn(() => null),
+    onCall: vi.fn(),
+    reconnect: vi.fn(),
+  } as unknown as UsePeerResult;
+}
+
+function makeRoomSync(vcPeers: Set<string>): UseRoomSyncResult {
+  return {
+    vcActive: true,
+    vcPeers,
+    broadcastVcPeer: vi.fn(),
+    setVcActive: vi.fn(),
+  } as unknown as UseRoomSyncResult;
+}
+
+function makeCall(peerId: string) {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const emit = (event: string, ...args: unknown[]) => {
+    listeners.get(event)?.forEach((fn) => fn(...args));
+  };
+  const call = {
+    peer: peerId,
+    answer: vi.fn(),
+    close: vi.fn(() => emit('close')),
+    on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(fn);
+      return call;
+    }),
+    off: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+      listeners.get(event)?.delete(fn);
+      return call;
+    }),
+  };
+  return {
+    call: call as unknown as MediaConnection,
+    emit,
+    answer: call.answer,
+    close: call.close,
+  };
+}
+
+let cleanupFns: Array<() => void> = [];
+
+function mountVoice(opts: {
+  isHost: boolean;
+  myId: string;
+  roomId: string;
+  vcPeers: Set<string>;
+}) {
+  const peer = makePeer(opts);
+  let handler: ((call: MediaConnection) => void) | null = null;
+  peer.onCall = vi.fn((cb: (call: MediaConnection) => void) => {
+    handler = cb;
+  });
+
+  const props = (vcPeers: Set<string>) => ({
+    peer,
+    roomSync: makeRoomSync(vcPeers),
+    isHost: opts.isHost,
+    myId: opts.myId,
+  });
+
+  const { result, rerender, unmount } = renderHook(
+    (p: ReturnType<typeof props>) => useVoiceChat(p),
+    { initialProps: props(opts.vcPeers) }
+  );
+  cleanupFns.push(unmount);
+
+  return {
+    result,
+    peer,
+    rerender: (vcPeers: Set<string>) => rerender(props(vcPeers)),
+    receive: (call: MediaConnection) => {
+      if (!handler) throw new Error('onCall handler not registered');
+      handler(call);
+    },
+  };
+}
+
+async function startVc(
+  result: { current: UseVoiceChatResult },
+  isHost: boolean
+) {
+  if (isHost) {
+    await act(async () => {
+      await result.current.hostStart();
+    });
+  } else {
+    await act(async () => {
+      result.current.guestJoin();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+  }
+  expect(result.current.inVc).toBe(true);
+}
+
+describe('useVoiceChat incoming media call validation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => Promise.resolve(makeStream([makeTrack()]))) },
+    });
+    vi.stubGlobal(
+      'AudioContext',
+      FakeAudioContext as unknown as typeof AudioContext
+    );
+  });
+
+  afterEach(() => {
+    cleanupFns.forEach((unmount) => unmount());
+    cleanupFns = [];
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    if (originalMediaDevices) {
+      Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
+    } else {
+      delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
+    }
+  });
+
+  it('keeps an unverified caller pending, then closes it when the grace expires', async () => {
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(),
+    });
+    await startVc(result, true);
+
+    const attacker = makeCall('attacker-1');
+    act(() => {
+      receive(attacker.call);
+    });
+
+    expect(attacker.answer).not.toHaveBeenCalled();
+    act(() => {
+      attacker.emit('stream', makeStream([makeTrack()]));
+    });
+    expect(result.current.remoteStreams['attacker-1']).toBeUndefined();
+
+    act(() => {
+      vi.advanceTimersByTime(4999);
+    });
+    expect(attacker.close).not.toHaveBeenCalled();
+    expect(attacker.answer).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(attacker.close).toHaveBeenCalledTimes(1);
+    expect(attacker.answer).not.toHaveBeenCalled();
+  });
+
+  it('answers a caller already listed in vcPeers', async () => {
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['guest-1']),
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('guest-1');
+    act(() => {
+      receive(guest.call);
+    });
+
+    expect(guest.answer).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(guest.close).not.toHaveBeenCalled();
+  });
+
+  it('promotes a pending caller when vcPeers starts including it', async () => {
+    const { result, receive, rerender } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(),
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('guest-1');
+    act(() => {
+      receive(guest.call);
+    });
+    expect(guest.answer).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender(new Set(['guest-1']));
+      await Promise.resolve();
+    });
+
+    expect(guest.answer).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(guest.close).not.toHaveBeenCalled();
+  });
+
+  it('accepts the host call immediately on a guest even before VC_PEER arrives', async () => {
+    const { result, receive } = mountVoice({
+      isHost: false,
+      myId: 'guest-peer',
+      roomId: 'host-1',
+      vcPeers: new Set(),
+    });
+    await startVc(result, false);
+
+    const host = makeCall('host-1');
+    act(() => {
+      receive(host.call);
+    });
+
+    expect(host.answer).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(host.close).not.toHaveBeenCalled();
+  });
+});

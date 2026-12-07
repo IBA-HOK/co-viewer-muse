@@ -43,6 +43,16 @@ interface RemoteAnalyser {
   gain: GainNode;
 }
 
+interface PendingCall {
+  call: MediaConnection;
+  timer: number;
+  onClose: () => void;
+  onError: () => void;
+}
+
+/** How long an unverified media call may wait for its VC_PEER update. */
+const PENDING_CALL_GRACE_MS = 5000;
+
 /**
  * iOS (Safari / WKWebView = Brave・Chrome含む全iOSブラウザ) か否か。
  * iOS WebKit には「AudioContext.createMediaStreamDestination() の出力を
@@ -108,6 +118,8 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef<Map<string, MediaConnection>>(new Map());
   const answeredRef = useRef<Set<string>>(new Set());
+  /** Unverified incoming calls waiting for the peer to appear in vcPeers. */
+  const pendingCallsRef = useRef<Map<string, PendingCall>>(new Map());
   const meterTimerRef = useRef<number | undefined>(undefined);
   /** Last levels published to React, quantized to the display unit (1%). */
   const lastPublishedLevelsRef = useRef<Record<string, number> | null>(null);
@@ -561,6 +573,86 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     });
   }, []);
 
+  /** Remove a pending call from the wait list without closing it. */
+  const takePendingCall = useCallback(
+    (peerId: string, call: MediaConnection): MediaConnection | null => {
+      const entry = pendingCallsRef.current.get(peerId);
+      if (!entry || entry.call !== call) return null;
+      pendingCallsRef.current.delete(peerId);
+      window.clearTimeout(entry.timer);
+      entry.call.off?.('close', entry.onClose);
+      entry.call.off?.('error', entry.onError);
+      return entry.call;
+    },
+    []
+  );
+
+  /** Drop and hang up a pending call (grace expired or the caller went away). */
+  const discardPendingCall = useCallback(
+    (peerId: string, call?: MediaConnection) => {
+      const entry = pendingCallsRef.current.get(peerId);
+      if (!entry || (call && entry.call !== call)) return;
+      takePendingCall(peerId, entry.call);
+      try {
+        entry.call.close();
+      } catch {
+        /* noop */
+      }
+    },
+    [takePendingCall]
+  );
+
+  const clearPendingCalls = useCallback(() => {
+    Array.from(pendingCallsRef.current.keys()).forEach((peerId) =>
+      discardPendingCall(peerId)
+    );
+  }, [discardPendingCall]);
+
+  /** Verified calls share the connection registration and answer path. */
+  const acceptIncomingCall = useCallback(
+    (call: MediaConnection) => {
+      const peerId = call.peer;
+      connectionsRef.current.set(peerId, call);
+      call.on('stream', (s: MediaStream) => {
+        if (!isCurrentConnection(peerId, call)) return;
+        onRemoteStream(peerId, s);
+      });
+      call.on('close', () => handleConnectionEnded(peerId, call));
+      call.on('error', () => handleConnectionEnded(peerId, call));
+      answerPending();
+    },
+    [isCurrentConnection, onRemoteStream, handleConnectionEnded, answerPending]
+  );
+
+  /** Keep an unverified call silent until vcPeers vouches for its sender. */
+  const holdPendingCall = useCallback(
+    (call: MediaConnection) => {
+      const peerId = call.peer;
+      discardPendingCall(peerId);
+      const onClose = () => discardPendingCall(peerId, call);
+      const onError = () => discardPendingCall(peerId, call);
+      const timer = window.setTimeout(
+        () => discardPendingCall(peerId, call),
+        PENDING_CALL_GRACE_MS
+      );
+      pendingCallsRef.current.set(peerId, { call, timer, onClose, onError });
+      call.on('close', onClose);
+      call.on('error', onError);
+    },
+    [discardPendingCall]
+  );
+
+  /** Move pending calls whose sender has just joined the VC onto the normal path. */
+  const promotePendingCalls = useCallback(() => {
+    Array.from(pendingCallsRef.current.keys()).forEach((peerId) => {
+      if (!vcPeersRef.current.has(peerId)) return;
+      const entry = pendingCallsRef.current.get(peerId);
+      if (!entry) return;
+      const call = takePendingCall(peerId, entry.call);
+      if (call) acceptIncomingCall(call);
+    });
+  }, [takePendingCall, acceptIncomingCall]);
+
   const joinInternal = useCallback(async (): Promise<{ started: boolean; session: number }> => {
     if (inVcRef.current) return { started: true, session: startSessionRef.current };
     const pending = startingPromiseRef.current;
@@ -600,6 +692,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     startingPromiseRef.current = null;
     setStarting(false);
     stopMeter();
+    clearPendingCalls();
     connectionsRef.current.forEach((call) => call.close());
     connectionsRef.current.clear();
     answeredRef.current.clear();
@@ -638,7 +731,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     setMuted(false);
     mutedRef.current = false;
     broadcastVcPeer(false);
-  }, [stopMeter, broadcastVcPeer, releaseAllFallbackAudio]);
+  }, [stopMeter, clearPendingCalls, broadcastVcPeer, releaseAllFallbackAudio]);
 
   const hostStart = useCallback(async () => {
     if (!isHost) return;
@@ -717,29 +810,25 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   }, []);
   const handleIncomingCall = useCallback(
     (call: MediaConnection) => {
-      if (audioCtxRef.current?.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
-      connectionsRef.current.set(call.peer, call);
-      call.on('stream', (s: MediaStream) => {
-        if (!isCurrentConnection(call.peer, call)) return;
-        onRemoteStream(call.peer, s);
-      });
-      call.on('close', () => handleConnectionEnded(call.peer, call));
-      call.on('error', () => handleConnectionEnded(call.peer, call));
-      if (
-        inVcRef.current &&
-        localStreamRef.current &&
-        !answeredRef.current.has(call.peer)
-      ) {
+      const peerId = call.peer;
+      if (peerId === myId) {
         try {
-          if (audioCtxRef.current?.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
-          call.answer(localStreamRef.current);
-          answeredRef.current.add(call.peer);
+          call.close();
         } catch {
           /* noop */
         }
+        return;
       }
+      // Guests may receive the host's call before the host's VC_PEER arrives.
+      const fromHost = !isHost && !!peer.roomId && peerId === peer.roomId;
+      if (vcPeersRef.current.has(peerId) || fromHost) {
+        if (audioCtxRef.current?.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
+        acceptIncomingCall(call);
+        return;
+      }
+      holdPendingCall(call);
     },
-    [onRemoteStream, isCurrentConnection, handleConnectionEnded]
+    [myId, isHost, peer.roomId, acceptIncomingCall, holdPendingCall]
   );
 
   useEffect(() => {
@@ -769,7 +858,8 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
 
   useEffect(() => {
     if (inVc && localStreamRef.current) answerPending();
-  }, [vcPeers, inVc, answerPending]);
+    promotePendingCalls();
+  }, [vcPeers, inVc, answerPending, promotePendingCalls]);
 
   // Mesh maintenance: create outgoing calls for pairs where we are the initiator,
   // and tear down connections to peers who left the VC.
@@ -819,13 +909,14 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       }
       lastPublishedLevelsRef.current = null;
       lastPublishedLocalLevelRef.current = null;
+      clearPendingCalls();
       connectionsRef.current.forEach((c) => c.close());
       connectionsRef.current.clear();
       releaseAllFallbackAudio();
       rawStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioCtxRef.current?.close().catch(() => undefined);
     },
-    [releaseAllFallbackAudio]
+    [clearPendingCalls, releaseAllFallbackAudio]
   );
 
   return {
