@@ -59,7 +59,8 @@ export interface PreviewGenerationOptions {
   render?: (
     file: File,
     meta: LocalMediaMeta,
-    target: { width: number; height: number }
+    target: { width: number; height: number },
+    signal: AbortSignal
   ) => Promise<Blob | null>;
   /** Test seam for the capability gate. */
   isSupported?: () => boolean;
@@ -171,15 +172,16 @@ export async function generatePreviewRendition(
   meta: LocalMediaMeta,
   options: PreviewGenerationOptions = {}
 ): Promise<PreviewRendition | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const supported = options.isSupported ?? (() => isWebCodecsAvailable());
     if (!supported()) return null;
     const target = previewDimensions(0, 0, options.previewHeight);
     const render = options.render ?? renderPreviewWithWebCodecs;
     const timeoutMs = options.timeoutMs ?? 60_000;
-    let timer: ReturnType<typeof setTimeout> | null = null;
     const blob = await Promise.race<Blob | null>([
-      render(file, meta, target),
+      render(file, meta, target, controller.signal),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
       }),
@@ -203,6 +205,9 @@ export async function generatePreviewRendition(
     };
   } catch {
     return null;
+  } finally {
+    if (timer != null) clearTimeout(timer);
+    controller.abort();
   }
 }
 
@@ -307,7 +312,8 @@ interface MuxBlock {
 function waitForEvent(
   target: EventTarget,
   type: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
@@ -315,12 +321,19 @@ function waitForEvent(
       if (done) return;
       done = true;
       target.removeEventListener(type, onEvent);
+      signal?.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       resolve(value);
     };
     const onEvent = () => finish(true);
+    const onAbort = () => finish(false);
     const timer = setTimeout(() => finish(false), timeoutMs);
+    if (signal?.aborted) {
+      finish(false);
+      return;
+    }
     target.addEventListener(type, onEvent, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -989,10 +1002,13 @@ async function encodePreviewAudio(
 async function renderPreviewWithWebCodecs(
   file: File,
   meta: LocalMediaMeta,
-  target: { width: number; height: number }
+  target: { width: number; height: number },
+  signal: AbortSignal
 ): Promise<Blob | null> {
+  if (signal.aborted) return null;
   if (!isWebCodecsAvailable()) return null;
   if (!(await canDecodeWithWebCodecs(meta))) return null;
+  if (signal.aborted) return null;
   const Encoder = (globalThis as unknown as { VideoEncoder: EncoderCtor })
     .VideoEncoder;
   const Frame = (globalThis as unknown as { VideoFrame: FrameCtor }).VideoFrame;
@@ -1006,8 +1022,64 @@ async function renderPreviewWithWebCodecs(
   // Aborting this cancels the optional audio encoder; the video preview does
   // not depend on it.
   const audioAbort = new AbortController();
+  let encoder: VideoEncoderLike | null = null;
+  let encoderClosed = false;
+  let released = false;
+  let frameCallbackId: number | null = null;
+
+  const closeVideoEncoder = () => {
+    if (!encoder || encoderClosed) return;
+    encoderClosed = true;
+    try {
+      encoder.close();
+    } catch {
+      // ignore
+    }
+  };
+  const releaseVideo = () => {
+    if (released) return;
+    released = true;
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // ignore
+    }
+    URL.revokeObjectURL(url);
+  };
+  const cancelFrameCallback = () => {
+    if (frameCallbackId == null) return;
+    const cancel = (
+      video as unknown as {
+        cancelVideoFrameCallback?: (handle: number) => void;
+      }
+    ).cancelVideoFrameCallback;
+    if (typeof cancel === 'function') {
+      try {
+        cancel.call(video, frameCallbackId);
+      } catch {
+        // ignore
+      }
+    }
+    frameCallbackId = null;
+  };
+  // Stop decoding immediately when the caller's timeout wins the race. This
+  // runs synchronously from `abort()` so no further frame is captured or
+  // encoded, even while the render promise is still unwinding.
+  const onAbort = () => {
+    cancelFrameCallback();
+    audioAbort.abort();
+    closeVideoEncoder();
+    releaseVideo();
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+
   try {
-    if (!(await waitForEvent(video, 'loadedmetadata', 10_000))) return null;
+    if (!(await waitForEvent(video, 'loadedmetadata', 10_000, signal))) {
+      return null;
+    }
+    if (signal.aborted) return null;
     const sourceWidth = video.videoWidth || target.width;
     const sourceHeight = video.videoHeight || target.height;
     const dimensions = previewDimensions(sourceWidth, sourceHeight);
@@ -1034,7 +1106,7 @@ async function renderPreviewWithWebCodecs(
 
     const writer = new WebMWriter(dimensions.width, dimensions.height);
     let encoderError: unknown = null;
-    const encoder = new Encoder({
+    encoder = new Encoder({
       output: (chunk) => writer.addChunk(chunk),
       error: (error) => {
         encoderError = error;
@@ -1056,6 +1128,7 @@ async function renderPreviewWithWebCodecs(
           bitrate: PREVIEW_BITRATE,
           framerate: PREVIEW_FPS,
         });
+        if (signal.aborted) return null;
         if (support && support.supported === false) continue;
         encoder.configure({
           codec,
@@ -1071,14 +1144,14 @@ async function renderPreviewWithWebCodecs(
         // Try the next codec.
       }
     }
-    if (!configured) {
-      encoder.close();
+    if (!configured || signal.aborted) {
       return null;
     }
 
     let nextTimestamp = 0;
     const captureFrame = () => {
-      if (encoderError) return;
+      const activeEncoder = encoder;
+      if (!activeEncoder || signal.aborted || encoderClosed || encoderError) return;
       (ctx as CanvasRenderingContext2D).drawImage(
         video,
         0,
@@ -1095,14 +1168,16 @@ async function renderPreviewWithWebCodecs(
         timestamp,
         duration: Math.round(1_000_000 / PREVIEW_FPS),
       });
-      encoder.encode(frame, {
+      activeEncoder.encode(frame, {
         keyFrame: writer.framesEncoded % PREVIEW_FPS === 0,
       });
       frame.close();
     };
 
     video.playbackRate = 8;
+    if (signal.aborted) return null;
     await video.play();
+    if (signal.aborted) return null;
     const requestFrame = (
       video as unknown as {
         requestVideoFrameCallback?: (cb: () => void) => number;
@@ -1111,28 +1186,43 @@ async function renderPreviewWithWebCodecs(
     if (typeof requestFrame === 'function') {
       await new Promise<void>((resolve) => {
         let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
         const finish = () => {
           if (settled) return;
           settled = true;
+          if (timer != null) clearTimeout(timer);
+          signal.removeEventListener('abort', onLoopAbort);
           resolve();
         };
+        const onLoopAbort = () => finish();
         const onFrame = () => {
-          captureFrame();
-          if (video.ended || encoderError) {
+          if (settled) return;
+          if (signal.aborted || encoderError) {
             finish();
             return;
           }
-          requestFrame.call(video, onFrame);
+          captureFrame();
+          if (video.ended || encoderError || signal.aborted) {
+            finish();
+            return;
+          }
+          const handle = requestFrame.call(video, onFrame);
+          if (signal.aborted) {
+            cancelFrameCallback();
+            finish();
+          } else {
+            frameCallbackId = handle;
+          }
         };
-        requestFrame.call(video, onFrame);
-        const timer = setTimeout(
+        frameCallbackId = requestFrame.call(video, onFrame);
+        timer = setTimeout(
           finish,
           Math.max(15_000, meta.durationSec * 1000)
         );
+        signal.addEventListener('abort', onLoopAbort, { once: true });
         video.addEventListener(
           'ended',
           () => {
-            clearTimeout(timer);
             finish();
           },
           { once: true }
@@ -1145,17 +1235,22 @@ async function renderPreviewWithWebCodecs(
         ? video.duration
         : meta.durationSec;
       for (let t = 0; t < duration; t += step) {
+        if (signal.aborted) break;
         video.currentTime = Math.min(t, Math.max(0, duration - 0.05));
-        await waitForEvent(video, 'seeked', 2000);
+        await waitForEvent(video, 'seeked', 2000, signal);
+        if (signal.aborted) break;
         captureFrame();
       }
     }
+    if (signal.aborted) return null;
     await encoder.flush();
-    encoder.close();
+    if (signal.aborted) return null;
+    closeVideoEncoder();
     if (encoderError) return null;
     // Give already-running audio a short grace period. If it is not done,
     // abandon it and ship the silent preview rather than risk the timeout.
     const audio = await settleWithin(audioPromise, AUDIO_GRACE_MS);
+    if (signal.aborted) return null;
     if (audio) {
       writer.addAudioTrack(audio);
     } else {
@@ -1165,14 +1260,9 @@ async function renderPreviewWithWebCodecs(
   } catch {
     return null;
   } finally {
+    signal.removeEventListener('abort', onAbort);
     audioAbort.abort();
-    try {
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
-    } catch {
-      // ignore
-    }
-    URL.revokeObjectURL(url);
+    closeVideoEncoder();
+    releaseVideo();
   }
 }
