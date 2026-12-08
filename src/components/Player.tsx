@@ -68,6 +68,8 @@ export interface PlayerProps {
   localTransferEnabled?: boolean;
   onRetryLocalTransfer?: () => void;
   onCancelLocalTransfer?: () => void;
+  /** Dismiss a terminal (error / cancelled) auto-receive prompt. */
+  onDismissLocalTransfer?: () => void;
 }
 
 function YouTubeInner(props: PlayerProps) {
@@ -422,12 +424,12 @@ function LocalFilePrompt(props: PlayerProps) {
                     再試行
                   </button>
                 )}
-              {props.onCancelLocalTransfer &&
+              {props.onDismissLocalTransfer &&
                 !tooLargeFallback &&
                 (transfer.phase === 'error' || transfer.phase === 'cancelled') && (
                   <button
                     type="button"
-                    onClick={props.onCancelLocalTransfer}
+                    onClick={props.onDismissLocalTransfer}
                     className="nothing-mono border border-[var(--nothing-border)] bg-black px-3 py-1 text-xs tracking-widest text-[var(--nothing-text-dim)] hover:text-[var(--nothing-text)]"
                   >
                     閉じる

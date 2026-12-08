@@ -105,6 +105,11 @@ export interface UseFileTransferResult {
   retry: () => void;
   /** Cancel the current offer/transfer. */
   cancel: () => void;
+  /**
+   * Dismiss a terminal (error / cancelled) transfer and return to idle.
+   * An in-flight transfer is still cancelled via `cancel`.
+   */
+  dismiss: () => void;
 }
 
 interface OutgoingTransfer {
@@ -1635,11 +1640,29 @@ export function useFileTransfer(
     if (activeVideoId) stopKeptPreview(activeVideoId, true);
   }, [activeVideoId, cancelIncoming, isHost, stopKeptPreview]);
 
+  const dismiss = useCallback(() => {
+    if (isHost) return;
+    const hasActivePlayback = [...incomingRef.current.values()].some(
+      (incoming) => incoming.purpose === 'playback'
+    );
+    if (hasActivePlayback) {
+      cancel();
+      return;
+    }
+    const current = statusRef.current;
+    // Only a terminal transfer is dismissed here. An idle / in-flight status
+    // is left alone so a stray click cannot stop progress.
+    if (current.phase === 'error' || current.phase === 'cancelled') {
+      setStatusSafe({ phase: 'idle' });
+    }
+  }, [cancel, isHost, setStatusSafe]);
+
   return {
     status,
     previewStatus,
     prefetchStatus,
     retry,
     cancel,
+    dismiss,
   };
 }

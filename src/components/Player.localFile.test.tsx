@@ -229,6 +229,49 @@ describe('Player · local file', () => {
     expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
 
+  it('uses dismiss for 閉じる on a terminal transfer, not cancel', () => {
+    const onDismissLocalTransfer = vi.fn();
+    const onCancelLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'error',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      message: '照合できませんでした。',
+      retryable: true,
+      fallbackToManual: false,
+    };
+    renderPlayer({
+      localTransferEnabled: true,
+      localTransfer: status,
+      onDismissLocalTransfer,
+      onCancelLocalTransfer,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '閉じる' }));
+    expect(onDismissLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(onCancelLocalTransfer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the in-flight キャンセル on cancel', () => {
+    const onDismissLocalTransfer = vi.fn();
+    const onCancelLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'transferring',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      receivedBytes: 512,
+      totalBytes: 1024,
+    };
+    renderPlayer({
+      localTransferEnabled: true,
+      localTransfer: status,
+      onDismissLocalTransfer,
+      onCancelLocalTransfer,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }));
+    expect(onCancelLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(onDismissLocalTransfer).not.toHaveBeenCalled();
+  });
+
   it('offers a retry over the preview when the full transfer fails', () => {
     const onRetryLocalTransfer = vi.fn();
     const status: FileTransferStatus = {

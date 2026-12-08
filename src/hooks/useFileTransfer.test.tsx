@@ -736,6 +736,104 @@ describe('useFileTransfer', () => {
     });
   }, 15000);
 
+  it('dismisses a terminal error back to idle without sending FILE_CANCEL', async () => {
+    const { file, meta } = await makeLocalFile();
+    const channels = createChannelPair();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 10,
+      })
+    );
+
+    act(() => channels.connect());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 31,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('error');
+    });
+
+    channels.guest.sent.length = 0;
+    act(() => guest.result.current.dismiss());
+
+    expect(guest.result.current.status.phase).toBe('idle');
+    expect(
+      channels.guest.sent.filter(
+        (message) =>
+          (message.data as { type?: string }).type === 'FILE_CANCEL'
+      )
+    ).toHaveLength(0);
+
+    act(() => guest.unmount());
+  });
+
+  it('dismisses an in-flight receive as a user cancellation', async () => {
+    const { file, meta } = await makeLocalFile();
+    const channels = createChannelPair();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+
+    act(() => channels.connect());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 32,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+
+    channels.guest.sent.length = 0;
+    act(() => guest.result.current.dismiss());
+
+    expect(guest.result.current.status.phase).toBe('cancelled');
+    expect(
+      channels.guest.sent.some(
+        (message) =>
+          (message.data as { type?: string; reason?: string }).type ===
+            'FILE_CANCEL' &&
+          (message.data as { reason?: string }).reason === 'user'
+      )
+    ).toBe(true);
+
+    act(() => guest.unmount());
+  });
+
   it('exposes the dedicated label for the PeerJS channel', () => {
     expect(FILE_CHANNEL_LABEL).toBe('co-viewer-file-v1');
   });

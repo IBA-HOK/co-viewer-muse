@@ -151,6 +151,10 @@ export default function App() {
   const [localFilesVersion, setLocalFilesVersion] = useState(0);
   const [localPending, setLocalPending] = useState<PendingLocalFile | null>(null);
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
+  /** Guest: current video whose automatic receive prompt was dismissed. */
+  const [dismissedTransferVideoId, setDismissedTransferVideoId] = useState<
+    string | null
+  >(null);
 
   // fullscreen + drawer (player only)
   const playerWrapRef = useRef<HTMLDivElement>(null);
@@ -690,6 +694,12 @@ export default function App() {
     );
   }, [roomSync.queue, roomSync.currentId]);
 
+  // A dismissed auto-receive prompt only applies to the item it was dismissed
+  // on. Moving to another queue item restores the automatic receive UI.
+  useEffect(() => {
+    setDismissedTransferVideoId(null);
+  }, [currentLocalItem?.videoId]);
+
   const currentLocalEntry = currentLocalItem
     ? localFileState.files.get(currentLocalItem.videoId)
     : undefined;
@@ -872,6 +882,34 @@ export default function App() {
     onStreamingReady: handleStreamingReady,
     onStreamingEnded: handleStreamingEnded,
   });
+
+  // A retry or a fresh offer starts a new transfer attempt, so the dismissed
+  // prompt no longer applies and the auto-receive progress can be shown again.
+  useEffect(() => {
+    if (!dismissedTransferVideoId) return;
+    const status = fileTransfer.status;
+    if (
+      status.phase === 'idle' ||
+      status.phase === 'error' ||
+      status.phase === 'cancelled'
+    ) {
+      return;
+    }
+    if (status.videoId === dismissedTransferVideoId) {
+      setDismissedTransferVideoId(null);
+    }
+  }, [dismissedTransferVideoId, fileTransfer.status]);
+
+  const handleRetryLocalTransfer = useCallback(() => {
+    setDismissedTransferVideoId(null);
+    fileTransfer.retry();
+  }, [fileTransfer.retry]);
+
+  const handleDismissLocalTransfer = useCallback(() => {
+    if (!currentLocalItem) return;
+    setDismissedTransferVideoId(currentLocalItem.videoId);
+    fileTransfer.dismiss();
+  }, [currentLocalItem, fileTransfer.dismiss]);
 
   const currentLocalTooLarge =
     !!currentLocalItem?.local &&
@@ -1348,12 +1386,14 @@ export default function App() {
               localTransferEnabled={
                 fileTransferEnabled &&
                 !currentLocalTooLarge &&
+                dismissedTransferVideoId !== currentLocalItem?.videoId &&
                 canComputeLocalMediaIntegrity() &&
                 (!currentLocalItem?.local ||
                   !!currentLocalItem.local.integrity)
               }
-              onRetryLocalTransfer={fileTransfer.retry}
+              onRetryLocalTransfer={handleRetryLocalTransfer}
               onCancelLocalTransfer={fileTransfer.cancel}
+              onDismissLocalTransfer={handleDismissLocalTransfer}
             />
             </div>
           </div>
