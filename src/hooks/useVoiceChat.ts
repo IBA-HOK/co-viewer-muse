@@ -6,7 +6,7 @@ import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url';
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url';
 import type { UsePeerResult } from './usePeer';
 import type { UseRoomSyncResult } from './useRoomSync';
-import { resolvePeerGain, type SavedMixerValues } from './voiceMixer';
+import { resolvePeerGain, toGainValue, type SavedMixerValues } from './voiceMixer';
 
 export interface UseVoiceChatOptions {
   peer: UsePeerResult;
@@ -56,6 +56,41 @@ const PENDING_CALL_GRACE_MS = 5000;
 /** Bounded backoff for re-issuing a media call that never established. */
 const CALL_RETRY_BASE_MS = 1000;
 const CALL_RETRY_MAX_MS = 10000;
+
+interface InitialMixerVolumes {
+  master: number;
+  peers: Map<string, number>;
+}
+
+/**
+ * Read the persisted mixer exactly once at hook creation so the gain nodes
+ * start from the same values the mixer UI shows, not from a later effect.
+ */
+function loadInitialMixerVolumes(): InitialMixerVolumes {
+  const peers = new Map<string, number>();
+  let master = 1;
+  try {
+    const raw = localStorage.getItem('co-viewer:mixer');
+    if (raw) {
+      const saved = JSON.parse(raw) as unknown;
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        const values = saved as SavedMixerValues;
+        if (typeof values.vcMaster === 'number' && Number.isFinite(values.vcMaster)) {
+          master = toGainValue(values.vcMaster);
+        }
+        const savedPeers = values.vcPeers;
+        if (savedPeers && typeof savedPeers === 'object' && !Array.isArray(savedPeers)) {
+          for (const [peerId, volume] of Object.entries(savedPeers)) {
+            if (typeof volume === 'number' && Number.isFinite(volume)) {
+              peers.set(peerId, toGainValue(volume));
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return { master, peers };
+}
 
 /**
  * iOS (Safari / WKWebView = Brave・Chrome含む全iOSブラウザ) か否か。
@@ -114,10 +149,15 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const remoteAnalysersRef = useRef<Map<string, RemoteAnalyser>>(new Map());
   /** <audio> elements used when the Web Audio path is unavailable. */
   const fallbackAudioRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  /** Saved mixer values read once, before any gain node exists. */
+  const initialMixerRef = useRef<InitialMixerVolumes | null>(null);
+  if (initialMixerRef.current === null) {
+    initialMixerRef.current = loadInitialMixerVolumes();
+  }
   /** Per-peer mixer settings (0..1), kept even without a GainNode. */
-  const peerVolumesRef = useRef<Map<string, number>>(new Map());
+  const peerVolumesRef = useRef<Map<string, number>>(initialMixerRef.current.peers);
   /** Master mixer setting (0..1), kept even without a GainNode. */
-  const masterVolumeRef = useRef(1);
+  const masterVolumeRef = useRef(initialMixerRef.current.master);
   const masterGainRef = useRef<GainNode | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef<Map<string, MediaConnection>>(new Map());
@@ -378,12 +418,17 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.3;
         const gain = ctx.createGain();
-        let savedMixer: SavedMixerValues | null = null;
-        try {
-          const saved = localStorage.getItem('co-viewer:mixer');
-          if (saved) savedMixer = JSON.parse(saved) as SavedMixerValues;
-        } catch {}
-        gain.gain.value = resolvePeerGain(savedMixer, peerId);
+        const stored = peerVolumesRef.current.get(peerId);
+        if (stored !== undefined) {
+          gain.gain.value = stored;
+        } else {
+          let savedMixer: SavedMixerValues | null = null;
+          try {
+            const saved = localStorage.getItem('co-viewer:mixer');
+            if (saved) savedMixer = JSON.parse(saved) as SavedMixerValues;
+          } catch {}
+          gain.gain.value = resolvePeerGain(savedMixer, peerId);
+        }
         source.connect(analyser);
         analyser.connect(gain);
         const master = masterGainRef.current;
@@ -601,13 +646,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       }
 
       master = ctx.createGain();
-      try {
-        const saved = localStorage.getItem('co-viewer:mixer');
-        if (saved) {
-          const m = JSON.parse(saved) as { vcMaster?: number };
-          if (typeof m.vcMaster === 'number') master.gain.value = Math.max(0, Math.min(1, m.vcMaster / 100));
-        }
-      } catch {}
+      master.gain.value = masterVolumeRef.current;
       master.connect(ctx.destination);
       masterGainRef.current = master;
 

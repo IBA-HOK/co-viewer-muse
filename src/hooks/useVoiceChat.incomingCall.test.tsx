@@ -205,6 +205,7 @@ async function startVc(
 describe('useVoiceChat incoming media call validation', () => {
   beforeEach(() => {
     resetCreatedNodes();
+    localStorage.clear();
     vi.useFakeTimers();
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -219,6 +220,7 @@ describe('useVoiceChat incoming media call validation', () => {
   afterEach(() => {
     cleanupFns.forEach((unmount) => unmount());
     cleanupFns = [];
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
     if (originalMediaDevices) {
@@ -328,6 +330,96 @@ describe('useVoiceChat incoming media call validation', () => {
       vi.advanceTimersByTime(5000);
     });
     expect(host.close).not.toHaveBeenCalled();
+  });
+
+  it('uses volumes set before the remote stream attaches instead of saved values', async () => {
+    localStorage.setItem(
+      'co-viewer:mixer',
+      JSON.stringify({ vcMaster: 100, vcPeers: { 'peer-a': 100 } })
+    );
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['peer-a']),
+    });
+
+    act(() => {
+      result.current.setMasterVolume(30);
+      result.current.setPeerVolume('peer-a', 40);
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('peer-a');
+    act(() => {
+      receive(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.3);
+    expect(createdNodes.gains[1].gain.value).toBeCloseTo(0.4);
+    expect(result.current.getMasterVolume()).toBe(30);
+    expect(result.current.getPeerVolume('peer-a')).toBe(40);
+  });
+
+  it('starts remote gains at the saved values when nothing was set', async () => {
+    localStorage.setItem(
+      'co-viewer:mixer',
+      JSON.stringify({ vcMaster: 60, vcPeers: { 'peer-a': 30 } })
+    );
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['peer-a']),
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('peer-a');
+    act(() => {
+      receive(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.6);
+    expect(createdNodes.gains[1].gain.value).toBeCloseTo(0.3);
+    expect(result.current.getMasterVolume()).toBe(60);
+    expect(result.current.getPeerVolume('peer-a')).toBe(30);
+  });
+
+  it('uses volumes set before attaching when localStorage.getItem throws', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('localStorage unavailable');
+    });
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['peer-a']),
+    });
+
+    act(() => {
+      result.current.setMasterVolume(30);
+      result.current.setPeerVolume('peer-a', 40);
+    });
+    await startVc(result, true);
+
+    const guest = makeCall('peer-a');
+    act(() => {
+      receive(guest.call);
+    });
+    act(() => {
+      guest.emit('stream', makeStream([makeTrack()]));
+    });
+
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.3);
+    expect(createdNodes.gains[1].gain.value).toBeCloseTo(0.4);
+    expect(result.current.getMasterVolume()).toBe(30);
+    expect(result.current.getPeerVolume('peer-a')).toBe(40);
   });
 
   it('disconnects every remote analyser node on leave even when close arrives later', async () => {

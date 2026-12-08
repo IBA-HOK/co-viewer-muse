@@ -139,11 +139,13 @@ describe('useVoiceChat start cancellation', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     resetCreatedNodes();
+    localStorage.clear();
     vi.stubGlobal('AudioContext', FakeAudioContext as unknown as typeof AudioContext);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     if (originalMediaDevices) {
       Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
@@ -268,6 +270,87 @@ describe('useVoiceChat start cancellation', () => {
       await d.promise;
       await Promise.resolve();
     });
+  });
+
+  it('uses the master volume set before VC start instead of the saved mixer value', async () => {
+    localStorage.setItem(
+      'co-viewer:mixer',
+      JSON.stringify({ vcMaster: 100, vcPeers: { 'peer-a': 100 } })
+    );
+    stubGetUserMedia(() => Promise.resolve(makeStream([makeTrack()])));
+
+    const roomSync = makeRoomSync();
+    roomSync.vcActive = true;
+    const { result } = renderHook(() =>
+      useVoiceChat({
+        peer: makePeer(),
+        roomSync,
+        isHost: true,
+        myId: 'host-peer',
+      })
+    );
+
+    act(() => {
+      result.current.setMasterVolume(30);
+    });
+    await act(async () => {
+      await result.current.hostStart();
+    });
+
+    expect(result.current.inVc).toBe(true);
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.3);
+    expect(result.current.getMasterVolume()).toBe(30);
+  });
+
+  it('still starts the master gain at the saved value when nothing was set', async () => {
+    localStorage.setItem('co-viewer:mixer', JSON.stringify({ vcMaster: 60 }));
+    stubGetUserMedia(() => Promise.resolve(makeStream([makeTrack()])));
+
+    const roomSync = makeRoomSync();
+    roomSync.vcActive = true;
+    const { result } = renderHook(() =>
+      useVoiceChat({
+        peer: makePeer(),
+        roomSync,
+        isHost: true,
+        myId: 'host-peer',
+      })
+    );
+
+    await act(async () => {
+      await result.current.hostStart();
+    });
+
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.6);
+    expect(result.current.getMasterVolume()).toBe(60);
+  });
+
+  it('uses the volume set before VC start when localStorage.getItem throws', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('localStorage unavailable');
+    });
+    stubGetUserMedia(() => Promise.resolve(makeStream([makeTrack()])));
+
+    const roomSync = makeRoomSync();
+    roomSync.vcActive = true;
+    const { result } = renderHook(() =>
+      useVoiceChat({
+        peer: makePeer(),
+        roomSync,
+        isHost: true,
+        myId: 'host-peer',
+      })
+    );
+
+    act(() => {
+      result.current.setMasterVolume(30);
+    });
+    await act(async () => {
+      await result.current.hostStart();
+    });
+
+    expect(createdNodes.gains[0].gain.value).toBeCloseTo(0.3);
+    expect(result.current.getMasterVolume()).toBe(30);
   });
 
   it('disconnects remote analyser nodes and closes the AudioContext on unmount', async () => {
