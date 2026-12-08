@@ -155,17 +155,47 @@ export function normalizeName(s: string): string {
   return s.trim().toLowerCase();
 }
 
+const HOST_NAME_SUFFIX = ' (Host)';
+
+/**
+ * The host's display name is its base name plus a reserved " (Host)" suffix.
+ * Strip it before storing/using a user-supplied name so a guest cannot claim
+ * the suffix and the host never gets it twice.
+ */
+export function stripReservedHostSuffix(name: string): string {
+  const trimmed = name.trim();
+  return trimmed.endsWith(HOST_NAME_SUFFIX)
+    ? trimmed.slice(0, -HOST_NAME_SUFFIX.length).trimEnd()
+    : trimmed;
+}
+
 /**
  * The comparable display name of a participant. The host entry carries a
  * display-only " (Host)" suffix, so duplicate checks must compare its base
  * name (the name used in chat) rather than the suffixed display name.
  */
 export function canonicalParticipantName(p: Participant): string {
-  const base =
-    p.isHost && p.name.endsWith(' (Host)')
-      ? p.name.slice(0, -' (Host)'.length)
-      : p.name;
-  return normalizeName(base);
+  return normalizeName(stripReservedHostSuffix(p.name));
+}
+
+/** A fallback that is not already used by another participant. */
+function uniqueGuestFallbackName(
+  base: string,
+  participants: Participant[],
+  peerId: string
+): string {
+  const used = new Set(
+    participants
+      .filter((p) => p.peerId !== peerId)
+      .map((p) => canonicalParticipantName(p))
+  );
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(normalizeName(candidate))) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
 }
 
 /**
@@ -346,6 +376,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     const myIdChanged = prevMyId !== myId;
     setParticipants((prev) => {
       let next = dedupeParticipants(prev);
+      const selfName = isHost
+        ? `${stripReservedHostSuffix(myName)} (Host)`
+        : myName;
       if (prevMyId && prevMyId !== myId) {
         next = next.filter((p) => p.peerId !== prevMyId);
       }
@@ -363,11 +396,11 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         if (!myIdChanged) return prev;
         return next.map((p) =>
           p.peerId === myId
-            ? { ...p, name: isHost ? `${myName} (Host)` : myName, isHost, role: isHost ? ('Host' as Role) : p.role }
+            ? { ...p, name: isHost ? selfName : myName, isHost, role: isHost ? ('Host' as Role) : p.role }
             : p
         );
       }
-      const self: Participant = { peerId: myId, name: isHost ? `${myName} (Host)` : myName, isHost, role: isHost ? 'Host' : 'Viewer' };
+      const self: Participant = { peerId: myId, name: isHost ? selfName : myName, isHost, role: isHost ? 'Host' : 'Viewer' };
       return dedupeParticipants([self, ...next.filter((p) => p.peerId !== myId)]);
     });
   }, [myId, isHost, myName]);
@@ -1374,6 +1407,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // participant name, Controller memory and broadcast stay untouched
           // (also covers old clients and direct messages).
           if (!nextName) break;
+          // The " (Host)" suffix belongs to the host display entry only. Ignore
+          // a guest's attempt to rename itself to e.g. "Alice (Host)".
+          if (nextName.endsWith(HOST_NAME_SUFFIX)) break;
           const nextNorm = normalizeName(nextName);
           // Reject a name already used by another participant. Renaming would
           // otherwise duplicate the display name and overwrite/drop the other
@@ -1879,15 +1915,35 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       const fallbackName = `Guest-${peerId.slice(0, 4)}`;
       // Some transports (or direct callers) may hand us a non-string name at
       // runtime even though the type says otherwise; never call trim on it.
-      const displayName =
-        (typeof name === 'string' ? name.trim() : '') || fallbackName;
-      const norm = normalizeName(displayName);
+      const rawName =
+        typeof name === 'string'
+          ? name.trim().slice(0, MAX_CHAT_NAME_LENGTH)
+          : '';
+      // The host display suffix is reserved: strip it before comparing so
+      // "Alice (Host)" cannot join as the host's display name.
+      let displayName = stripReservedHostSuffix(rawName) || fallbackName;
+      let norm = normalizeName(displayName);
       const existingSame = participantsRef.current.find((p) => p.peerId === peerId);
-      if (existingSame && normalizeName(existingSame.name) === norm) {
+      if (existingSame && canonicalParticipantName(existingSame) === norm) {
         return;
       }
+      // A guest must not take the host's base name. Host collisions use a
+      // unique fallback instead of evicting the host, while the existing
+      // non-host duplicate eviction below is unchanged.
+      if (
+        participantsRef.current.some(
+          (p) => p.isHost && p.peerId !== peerId && canonicalParticipantName(p) === norm
+        )
+      ) {
+        displayName = uniqueGuestFallbackName(
+          fallbackName,
+          participantsRef.current,
+          peerId
+        );
+        norm = normalizeName(displayName);
+      }
       const evictPeerId = participantsRef.current.find(
-        (p) => !p.isHost && normalizeName(p.name) === norm && p.peerId !== peerId
+        (p) => !p.isHost && canonicalParticipantName(p) === norm && p.peerId !== peerId
       )?.peerId;
       const rememberedRole = controllerMemoryRef.current.has(norm) ? ('Controller' as Role) : ('Viewer' as Role);
       const role: Role = driveModeRef.current ? 'Controller' : rememberedRole;
@@ -2071,9 +2127,13 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const setMyNickname = useCallback(
     (name: string): boolean => {
-      const trimmed = name.trim().slice(0, MAX_CHAT_NAME_LENGTH);
+      const rawTrimmed = name.trim();
+      const trimmed = rawTrimmed.slice(0, MAX_CHAT_NAME_LENGTH);
       if (!trimmed) return false;
       if (!isHost) {
+        // The host display suffix is reserved and must not be claimed by a
+        // guest, even when the base name is otherwise unique.
+        if (rawTrimmed.endsWith(HOST_NAME_SUFFIX)) return false;
         // On a guest this is only a rename request. Reject a known duplicate
         // locally so the host's silent NAME_UPDATE rejection cannot leave the
         // input and confirmed name out of sync until the next roster update.
@@ -2092,7 +2152,14 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast({ type: 'NAME_UPDATE', peerId: myId ?? '', name: trimmed, senderId: myId ?? '' });
         return true;
       }
-      const nextNorm = normalizeName(trimmed);
+      // The host builds its display name from the input. Strip a pasted
+      // " (Host)" first so it cannot end up with the suffix twice.
+      const hostBase = stripReservedHostSuffix(rawTrimmed).slice(
+        0,
+        MAX_CHAT_NAME_LENGTH
+      );
+      if (!hostBase) return false;
+      const nextNorm = normalizeName(hostBase);
       // The host's chat display name is its base name without the " (Host)"
       // suffix. Reject a rename that would collide with another participant's
       // base name, otherwise two participants become indistinguishable.
@@ -2103,7 +2170,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       ) {
         return false;
       }
-      const selfName = `${trimmed} (Host)`;
+      const selfName = `${hostBase} (Host)`;
       const updated = dedupeParticipants(
         participantsRef.current.map((p) =>
           p.peerId === myId ? { ...p, name: selfName } : p
