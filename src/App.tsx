@@ -17,6 +17,7 @@ import { computeUnreadChatCount } from './chatUnread';
 import { isImeConfirmingEnter } from './imeEnter';
 import { scheduleResumeRetries, type ResumeRetryScheduler } from './playbackResume';
 import {
+  canComputeLocalMediaIntegrity,
   computeLocalMediaIntegrity,
   createLocalMediaId,
   hostLocalFileMatch,
@@ -1317,7 +1318,13 @@ export default function App() {
               onConfirmLocalFile={handleConfirmLocalFile}
               onCancelLocalFile={handleCancelLocalFile}
               localTransfer={localTransferStatus}
-              localTransferEnabled={fileTransferEnabled && !currentLocalTooLarge}
+              localTransferEnabled={
+                fileTransferEnabled &&
+                !currentLocalTooLarge &&
+                canComputeLocalMediaIntegrity() &&
+                (!currentLocalItem?.local ||
+                  !!currentLocalItem.local.integrity)
+              }
               onRetryLocalTransfer={fileTransfer.retry}
               onCancelLocalTransfer={fileTransfer.cancel}
             />

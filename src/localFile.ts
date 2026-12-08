@@ -46,6 +46,14 @@ export function createLocalMediaId(): string {
   return `${Date.now().toString(36)}${random}`;
 }
 
+/** True when this environment can compute a SHA-256 digest. */
+export function canComputeLocalMediaIntegrity(): boolean {
+  return (
+    typeof globalThis !== 'undefined' &&
+    typeof globalThis.crypto?.subtle?.digest === 'function'
+  );
+}
+
 /** Bytes hashed for each start / middle / end sample. */
 export const LOCAL_INTEGRITY_SAMPLE_SIZE = 64 * 1024;
 
@@ -70,11 +78,10 @@ function toHex(buffer: ArrayBuffer): string {
 }
 
 async function sha256Hex(data: ArrayBuffer): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
+  if (!canComputeLocalMediaIntegrity()) {
     throw new Error('この環境ではファイルの照合を行えません');
   }
-  return toHex(await subtle.digest('SHA-256', data));
+  return toHex(await globalThis.crypto.subtle.digest('SHA-256', data));
 }
 
 /**

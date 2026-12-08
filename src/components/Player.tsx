@@ -454,9 +454,20 @@ function LocalFilePrompt(props: PlayerProps) {
       {!autoReceive && (
         <>
           {tooLargeFallback && transfer.phase === 'error' && (
-            <p className="nothing-mono max-w-md text-[11px] leading-relaxed text-[var(--nothing-text-muted)]">
-              {transfer.message}
-            </p>
+            <div className="flex max-w-md flex-col items-center gap-2">
+              <p className="nothing-mono text-[11px] leading-relaxed text-[var(--nothing-text-muted)]">
+                {transfer.message}
+              </p>
+              {transfer.retryable && props.onRetryLocalTransfer && (
+                <button
+                  type="button"
+                  onClick={props.onRetryLocalTransfer}
+                  className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+                >
+                  再試行
+                </button>
+              )}
+            </div>
           )}
           <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
             ホストと同じファイルを選択してください。

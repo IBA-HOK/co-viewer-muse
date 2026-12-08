@@ -1053,7 +1053,7 @@ export function useFileTransfer(
                   meta: done.meta,
                   message: '受信したファイルのサイズが一致しません。',
                   retryable: true,
-                  fallbackToManual: false,
+                  fallbackToManual: true,
                 };
                 if (isPrefetch) setPrefetchStatusSafe(failed);
                 else if (isPreview) setPreviewStatusSafe(failed);
@@ -1115,7 +1115,7 @@ export function useFileTransfer(
                   meta: done.meta,
                   message: '受信したファイルをホストのファイルと照合できませんでした。',
                   retryable: true,
-                  fallbackToManual: false,
+                  fallbackToManual: true,
                 };
                 if (isPrefetch) setPrefetchStatusSafe(failed);
                 else if (isPreview) setPreviewStatusSafe(failed);

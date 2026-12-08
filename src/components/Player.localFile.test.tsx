@@ -246,6 +246,27 @@ describe('Player · local file', () => {
     expect(screen.getByText(/大きすぎる/)).toBeTruthy();
   });
 
+  it('offers both retry and the manual picker after a verification failure', () => {
+    const onRetryLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'error',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      message: '受信したファイルをホストのファイルと照合できませんでした。',
+      retryable: true,
+      fallbackToManual: true,
+    };
+    renderPlayer({
+      localTransferEnabled: true,
+      localTransfer: status,
+      onRetryLocalTransfer,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }));
+    expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('local-file-input')).toBeTruthy();
+    expect(screen.getByText(/照合できませんでした/)).toBeTruthy();
+  });
+
   it('shows a replacement duration warning over the bound video and confirms once', () => {
     const match: LocalMatchResult = {
       status: 'duration-mismatch',
