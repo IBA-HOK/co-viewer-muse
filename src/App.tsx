@@ -753,6 +753,13 @@ export default function App() {
 
   const handleFileReceived = useCallback(
     (videoId: string, file: File, meta: LocalMediaMeta) => {
+      // The transfer hook can finish just before its passive cancellation
+      // effect runs. Ignore a late completion for an item the host has
+      // already removed or replaced so no orphan File/Object URL is bound.
+      const stillQueued = roomSyncRef.current?.queue.some(
+        (q) => q.platform === 'local' && q.videoId === videoId
+      );
+      if (!stillQueued) return;
       const hostItem = roomSync.queue.find(
         (q) => q.platform === 'local' && q.videoId === videoId
       );
@@ -780,6 +787,12 @@ export default function App() {
    */
   const handleStreamingReady = useCallback(
     (videoId: string, url: string, meta: LocalMediaMeta) => {
+      // Same late-completion guard as handleFileReceived: a streaming URL for
+      // an item no longer in the queue must not be registered.
+      const stillQueued = roomSyncRef.current?.queue.some(
+        (q) => q.platform === 'local' && q.videoId === videoId
+      );
+      if (!stillQueued) return;
       const registry = localFilesRef.current;
       const previous = registry.get(videoId);
       if (previous && !previous.streaming) URL.revokeObjectURL(previous.url);
