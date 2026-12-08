@@ -492,6 +492,39 @@ export function useFileTransfer(
     return false;
   }, []);
 
+  /**
+   * True while the captured local file is still the item this offer is for.
+   * Both checks read the latest props: an offer may have awaited integrity /
+   * preview generation while the queue moved on (#136).
+   */
+  const isOfferStillCurrent = useCallback(
+    (
+      local: CurrentLocalFile,
+      offer: {
+        purpose: FileOfferPurpose;
+        rendition: FileOfferRendition;
+      }
+    ): boolean => {
+      const currentOpts = optsRef.current;
+      if (offer.purpose === 'prefetch') {
+        const prefetch = currentOpts.prefetchLocal ?? null;
+        return (
+          !!prefetch &&
+          prefetch.videoId === local.videoId &&
+          prefetch.file === local.file
+        );
+      }
+      const current = currentOpts.currentLocal;
+      if (!current || current.videoId !== local.videoId) return false;
+      // The preview rendition is a different File derived from the item, so
+      // only its videoId can be checked; a full offer must still be the same
+      // file (the queue may have replaced the file under the same videoId).
+      if (offer.rendition === 'full') return current.file === local.file;
+      return true;
+    },
+    []
+  );
+
   const startSending = useCallback(
     async (entry: OutgoingTransfer) => {
       const ch = optsRef.current.channel;
@@ -612,6 +645,17 @@ export function useFileTransfer(
             return;
           }
         }
+        // The await above may have raced a queue change, channel close or
+        // disable. Never create/send an offer for a stale local item.
+        const latestOpts = optsRef.current;
+        if (
+          !latestOpts.enabled ||
+          !latestOpts.isHost ||
+          !latestOpts.channel ||
+          !isOfferStillCurrent(local, offer)
+        ) {
+          return;
+        }
         const meta: LocalMediaMeta = { ...local.meta, integrity };
         const entry: OutgoingTransfer = {
           key,
@@ -641,14 +685,14 @@ export function useFileTransfer(
           rendition: entry.rendition,
           previewFirst: entry.previewFirst,
         };
-        const ch = currentOpts.channel;
+        const ch = latestOpts.channel;
         entry.offered = ch.send(peerId, message);
         if (!entry.offered) ch.open(peerId);
       } finally {
         offeringRef.current.delete(guardKey);
       }
     },
-    [cancelOutgoingEntry]
+    [cancelOutgoingEntry, isOfferStillCurrent]
   );
 
   const getPreviewFor = useCallback(
@@ -727,9 +771,23 @@ export function useFileTransfer(
               const local = currentOpts.currentLocal;
               if (!local || local.videoId !== data.videoId) break;
               const preview = previewCacheRef.current;
+              const isRequestStillCurrent = (): boolean => {
+                const latest = optsRef.current;
+                const latestCurrent = latest.currentLocal;
+                return (
+                  latest.enabled &&
+                  latest.isHost &&
+                  !!latest.channel &&
+                  latest.peers.includes(peerId) &&
+                  !!latestCurrent &&
+                  latestCurrent.videoId === local.videoId &&
+                  latestCurrent.file === local.file
+                );
+              };
               void (async () => {
                 if (preview && preview.videoId === local.videoId) {
                   const rendition = await preview.promise;
+                  if (!isRequestStillCurrent()) return;
                   if (!rendition) {
                     await offerToPeer(peerId, local, {
                       purpose: 'playback',
@@ -752,6 +810,7 @@ export function useFileTransfer(
                       force: true,
                     }
                   );
+                  if (!isRequestStillCurrent()) return;
                   await offerToPeer(peerId, local, {
                     purpose: 'playback',
                     rendition: 'full',
@@ -760,6 +819,7 @@ export function useFileTransfer(
                   });
                   return;
                 }
+                if (!isRequestStillCurrent()) return;
                 await offerToPeer(peerId, local, {
                   purpose: 'playback',
                   rendition: 'full',
