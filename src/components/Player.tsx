@@ -510,6 +510,13 @@ function LocalFileInner(props: PlayerProps) {
   const audioOnly = !!props.driveMode && !!props.audioOnly && !!props.isHost;
   const streamingStatus =
     props.localTransfer?.phase === 'streaming' ? props.localTransfer : null;
+  const failedTransfer =
+    props.localTransfer &&
+    (props.localTransfer.phase === 'error' ||
+      props.localTransfer.phase === 'cancelled') &&
+    props.localTransfer.videoId === props.videoId
+      ? props.localTransfer
+      : null;
 
   useEffect(() => {
     props.controllerRef.current = local;
@@ -577,6 +584,35 @@ function LocalFileInner(props: PlayerProps) {
           <p className="nothing-mono text-[10px] leading-relaxed text-amber-300">
             ⚠ {warning}
           </p>
+        </div>
+      )}
+
+      {!audioOnly && failedTransfer && (
+        <div
+          className="absolute left-2 top-2 z-30 max-w-[calc(100%-1rem)] border border-[var(--nothing-border)] bg-black/85 px-2 py-1 backdrop-blur sm:max-w-md"
+          data-testid="local-transfer-error"
+        >
+          <p
+            className={`nothing-mono text-[10px] leading-relaxed ${
+              failedTransfer.phase === 'error'
+                ? 'text-[var(--nothing-red)]'
+                : 'text-[var(--nothing-text-muted)]'
+            }`}
+          >
+            {failedTransfer.phase === 'error'
+              ? `⚠ ${failedTransfer.message}`
+              : '受信をキャンセルしました'}
+          </p>
+          {(failedTransfer.phase === 'cancelled' || failedTransfer.retryable) &&
+            props.onRetryLocalTransfer && (
+              <button
+                type="button"
+                onClick={props.onRetryLocalTransfer}
+                className="nothing-mono mt-1 bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+              >
+                再試行
+              </button>
+            )}
         </div>
       )}
 

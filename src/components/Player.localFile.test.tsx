@@ -229,6 +229,68 @@ describe('Player · local file', () => {
     expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
 
+  it('offers a retry over the preview when the full transfer fails', () => {
+    const onRetryLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'error',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      message: '受信したファイルをホストのファイルと照合できませんでした。',
+      retryable: true,
+      fallbackToManual: false,
+    };
+    renderPlayer({
+      localFileUrl: 'blob:preview',
+      localTransferEnabled: true,
+      localTransfer: status,
+      onRetryLocalTransfer,
+    });
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.getByTestId('local-transfer-error')).toBeTruthy();
+    expect(screen.getByText(/照合できませんでした/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }));
+    expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('local-file-reselect')).toBeTruthy();
+  });
+
+  it('offers a retry over the preview when the transfer is cancelled', () => {
+    const onRetryLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'cancelled',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      reason: '転送が中断されました。',
+    };
+    renderPlayer({
+      localFileUrl: 'blob:preview',
+      localTransferEnabled: true,
+      localTransfer: status,
+      onRetryLocalTransfer,
+    });
+    expect(screen.getByTestId('local-transfer-error')).toBeTruthy();
+    expect(screen.getByText('受信をキャンセルしました')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }));
+    expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show the transfer error while streaming', () => {
+    const status: FileTransferStatus = {
+      phase: 'streaming',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      receivedBytes: 512,
+      totalBytes: 1024,
+    };
+    renderPlayer({
+      localFileUrl: 'blob:preview',
+      localTransferEnabled: true,
+      localTransfer: status,
+    });
+    expect(screen.getByTestId('local-streaming-badge')).toBeTruthy();
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.queryByTestId('local-transfer-error')).toBeNull();
+  });
+
   it('falls back to the manual picker for an oversized file', () => {
     const status: FileTransferStatus = {
       phase: 'error',
