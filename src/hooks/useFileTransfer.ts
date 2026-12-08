@@ -1604,7 +1604,7 @@ export function useFileTransfer(
         cancelIncoming(incoming, 'user', false);
       }
     }
-    stopKeptPreview(activeVideoId ?? '', false);
+    stopKeptPreview(activeVideoId ?? '', true);
     const current = statusRef.current;
     if (current.phase === 'idle') return;
     const videoId = current.videoId;

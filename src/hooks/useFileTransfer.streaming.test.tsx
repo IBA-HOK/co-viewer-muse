@@ -319,6 +319,11 @@ describe('useFileTransfer MSE streaming', () => {
       expect(mediaSource.sourceBuffer.aborted).toBe(true);
     });
 
+    // The full Blob has already replaced the MSE entry, so a retry has no
+    // kept preview to end and must not notify App a second time.
+    act(() => guest.result.current.retry());
+    expect(onStreamingEnded).toHaveBeenCalledTimes(1);
+
     act(() => guest.unmount());
   }, 15000);
 

@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
     onConnected?: (host: boolean) => void;
   } | null,
   transferOptions: [] as UseFileTransferOptions[],
-  playerProps: null as unknown as { localTransferEnabled?: boolean } | null,
+  playerProps: null as unknown as {
+    localTransferEnabled?: boolean;
+    localFileUrl?: string | null;
+  } | null,
 }));
 
 vi.mock('./hooks/usePeer', () => ({
@@ -68,7 +71,10 @@ vi.mock('./hooks/useVoiceChat', () => ({
 }));
 
 vi.mock('./components/Player', () => ({
-  Player: (props: { localTransferEnabled?: boolean }) => {
+  Player: (props: {
+    localTransferEnabled?: boolean;
+    localFileUrl?: string | null;
+  }) => {
     mocks.playerProps = props;
     return null;
   },
@@ -233,5 +239,54 @@ describe('App · file transfer follows the selected sync transport', () => {
         ([msg]) => (msg as SyncMessage).type === 'REQUEST_STATE'
       )
     ).toHaveLength(1);
+  });
+
+  it('drops the streaming local-file entry when the transfer hook ends the stream', () => {
+    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+    mocks.peerTransport = makeTransport('star', true, false);
+
+    render(<App />);
+    expect(mocks.peerOptions).not.toBeNull();
+
+    const localMeta: LocalMediaMeta = {
+      fileName: 'a.mp4',
+      sizeBytes: 4,
+      durationSec: 1,
+      mimeType: 'video/mp4',
+    };
+    const item: QueueItem = {
+      id: 'local:aaaaaaaa',
+      platform: 'local',
+      videoId: 'aaaaaaaa',
+      addedBy: 'Host',
+      local: localMeta,
+    };
+
+    act(() => {
+      mocks.peerOptions!.onConnected?.(false);
+    });
+    act(() => {
+      mocks.peerOptions!.onMessage(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: [item],
+          currentId: item.id,
+          currentTime: 0,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    const options = mocks.transferOptions[mocks.transferOptions.length - 1];
+    act(() => {
+      options.onStreamingReady?.('aaaaaaaa', 'blob:stream', localMeta);
+    });
+    expect(mocks.playerProps?.localFileUrl).toBe('blob:stream');
+
+    act(() => {
+      options.onStreamingEnded?.('aaaaaaaa');
+    });
+    expect(mocks.playerProps?.localFileUrl).toBeNull();
   });
 });

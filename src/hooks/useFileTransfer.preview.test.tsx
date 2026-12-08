@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useFileTransfer, type CurrentLocalFile } from './useFileTransfer';
 import { computeLocalMediaIntegrity } from '../localFile';
+import { encodeChunkFrame } from '../transfer/fileTransfer';
 import type { TransportFileChannel } from '../transport/types';
 import type { LocalMediaMeta } from '../types';
 import type {
@@ -287,6 +288,123 @@ describe('useFileTransfer two-stage preview (#83)', () => {
       guest.unmount();
     });
   }, 25000);
+
+  it('releases the kept preview and notifies App once when retry is called', async () => {
+    const full = await makeFile('full.mp4', 400_000);
+    const preview = await makeFile('full.240p.webm', 40_000, 'video/webm');
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const onStreamingEnded = vi.fn();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-aaaaaaaa',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived,
+        onStreamingReady,
+        onStreamingEnded,
+        maxBytes: 8 * 1024 * 1024,
+      })
+    );
+
+    act(() => channels.connect());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 21,
+        videoId: 'local-aaaaaaaa',
+        meta: preview.meta,
+        totalBytes: preview.file.size,
+        integrity: preview.meta.integrity,
+        purpose: 'playback',
+        rendition: 'preview',
+      });
+    });
+    await waitFor(() => {
+      expect(FakeMediaSource.instances).toHaveLength(1);
+    });
+
+    const previewBytes = await preview.file.arrayBuffer();
+    act(() => {
+      channels.host.send(
+        'guest-1',
+        encodeChunkFrame(21, 0, previewBytes)
+      );
+    });
+    await waitFor(() => {
+      expect(onStreamingReady).toHaveBeenCalledTimes(1);
+    });
+    const url = onStreamingReady.mock.calls[0][1];
+    const mediaSource = FakeMediaSource.instances[0];
+    act(() => mediaSource.open());
+    await waitFor(() => {
+      expect(guest.result.current.previewStatus.phase).toBe('streaming');
+    });
+
+    act(() => {
+      channels.host.send('guest-1', { type: 'FILE_END', transferId: 21 });
+    });
+    await waitFor(
+      () => {
+        expect(guest.result.current.previewStatus.phase).toBe('ready');
+      },
+      { timeout: 10000 }
+    );
+
+    // A full-quality offer that is still in flight gives retry a non-idle
+    // status; previewFirst keeps it from opening a second MediaSource.
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 22,
+        videoId: 'local-aaaaaaaa',
+        meta: full.meta,
+        totalBytes: full.file.size,
+        integrity: full.meta.integrity,
+        purpose: 'playback',
+        rendition: 'full',
+        previewFirst: true,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    expect(onStreamingEnded).not.toHaveBeenCalled();
+
+    act(() => guest.result.current.retry());
+
+    expect(onStreamingEnded).toHaveBeenCalledTimes(1);
+    expect(onStreamingEnded).toHaveBeenCalledWith('local-aaaaaaaa');
+    expect(
+      (URL.revokeObjectURL as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([revoked]) => revoked === url
+      )
+    ).toHaveLength(1);
+    expect(mediaSource.sourceBuffer.aborted).toBe(true);
+    expect(guest.result.current.status.phase).toBe('offering');
+    expect(channels.host.delivered).toContainEqual({
+      type: 'FILE_REQUEST',
+      videoId: 'local-aaaaaaaa',
+    });
+
+    // The kept preview is gone, so another retry must not notify App again.
+    act(() => guest.result.current.retry());
+    expect(onStreamingEnded).toHaveBeenCalledTimes(1);
+    expect(
+      (URL.revokeObjectURL as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([revoked]) => revoked === url
+      )
+    ).toHaveLength(1);
+
+    act(() => guest.unmount());
+  }, 15000);
 
   it('falls back to the #81 full-file MSE path when WebCodecs is unavailable', async () => {
     const full = await makeFile('full.mp4', 80_000);
