@@ -27,6 +27,24 @@ const VALID_MESSAGES: SyncMessage[] = [
   { type: 'PAUSE', currentTime: 2, senderId: 'peer-1' },
   { type: 'SEEK', currentTime: 3, senderId: 'peer-1' },
   {
+    type: 'PLAY',
+    currentTime: 1,
+    senderId: 'host-1',
+    relayedFrom: 'peer-1',
+  },
+  {
+    type: 'PAUSE',
+    currentTime: 2,
+    senderId: 'host-1',
+    relayedFrom: 'peer-1',
+  },
+  {
+    type: 'SEEK',
+    currentTime: 3,
+    senderId: 'host-1',
+    relayedFrom: 'peer-1',
+  },
+  {
     type: 'SYNC_PING',
     currentTime: 4,
     isPlaying: true,
@@ -132,6 +150,18 @@ describe('isValidSyncMessage', () => {
     ['PLAY with a non-finite currentTime', { type: 'PLAY', currentTime: Infinity, senderId: 'peer-1' }],
     ['PAUSE with a string currentTime', { type: 'PAUSE', currentTime: '1', senderId: 'peer-1' }],
     ['SEEK missing currentTime', { type: 'SEEK', senderId: 'peer-1' }],
+    [
+      'PLAY with a non-string relayedFrom',
+      { type: 'PLAY', currentTime: 1, relayedFrom: 1, senderId: 'peer-1' },
+    ],
+    [
+      'PAUSE with a non-string relayedFrom',
+      { type: 'PAUSE', currentTime: 1, relayedFrom: true, senderId: 'peer-1' },
+    ],
+    [
+      'SEEK with a non-string relayedFrom',
+      { type: 'SEEK', currentTime: 1, relayedFrom: {}, senderId: 'peer-1' },
+    ],
     [
       'SYNC_PING missing isPlaying',
       { type: 'SYNC_PING', currentTime: 1, senderId: 'peer-1' },

@@ -912,6 +912,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           broadcast({
             type: 'PLAY',
             currentTime: controller?.getCurrentTime() ?? msg.currentTime,
+            relayedFrom: msg.senderId,
             senderId,
           });
         } else if (msg.type === 'PAUSE') {
@@ -920,6 +921,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           broadcast({
             type: 'PAUSE',
             currentTime: controller?.getCurrentTime() ?? msg.currentTime,
+            relayedFrom: msg.senderId,
             senderId,
           });
         } else {
@@ -928,6 +930,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           broadcast({
             type: 'SEEK',
             currentTime: msg.currentTime,
+            relayedFrom: msg.senderId,
             senderId,
           });
         }
@@ -979,6 +982,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       }
       switch (msg.type) {
         case 'PLAY': {
+          // The host relays a guest's command back to every peer. The guest
+          // already applied its own PLAY locally, so its relayed echo must not
+          // issue a second play command.
+          if (msg.relayedFrom === myId) break;
           setPlayingState(true);
           if (!isHost && msg.senderId !== myId) {
             remoteClockRef.current = {
@@ -994,6 +1001,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           break;
         }
         case 'PAUSE': {
+          // See PLAY: ignore the host-relayed echo of this guest's own pause.
+          if (msg.relayedFrom === myId) break;
           setPlayingState(false);
           if (!isHost && msg.senderId !== myId) {
             remoteClockRef.current = {
@@ -1018,8 +1027,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         case 'SEEK': {
           // The PeerJS star relay sends a guest's command back to the sender.
           // The guest already seeked locally in localSeek(), so applying its
-          // own relayed SEEK would seek (and buffer) a second time.
-          if (msg.senderId === myId) break;
+          // own relayed SEEK would seek (and buffer) a second time. The host
+          // rewrites senderId to itself, so relayedFrom identifies the origin.
+          if (msg.senderId === myId || msg.relayedFrom === myId) break;
           if (driveModeRef.current && !isHost) break;
           const seekAt = Date.now();
           if (!isHost && msg.senderId !== myId) {

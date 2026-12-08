@@ -136,6 +136,7 @@ describe('useRoomSync · host-authoritative guest operations (#82)', () => {
     expect(authorityMessage).toEqual({
       type: 'SEEK',
       currentTime: 42,
+      relayedFrom: 'guest-1',
       senderId: 'host-1',
     });
 
@@ -145,6 +146,81 @@ describe('useRoomSync · host-authoritative guest operations (#82)', () => {
       other.result.current.handleIncoming(authorityMessage, 'host-1');
     });
     expect(otherController.seekTo).toHaveBeenCalledWith(42);
+  });
+
+  it('ignores the host relay of its own PLAY/PAUSE/SEEK echoes', () => {
+    const controller = makeController();
+    const guest = mount({ isHost: false, id: 'guest-1', controller });
+    setParticipants(guest.result, [
+      { peerId: 'guest-1', name: 'G1', isHost: false, role: 'Controller' },
+      { peerId: 'host-1', name: 'Host', isHost: true, role: 'Host' },
+    ]);
+
+    act(() => {
+      guest.result.current.handleIncoming(
+        { type: 'PLAY', currentTime: 10, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+      guest.result.current.handleIncoming(
+        { type: 'PAUSE', currentTime: 10, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+      guest.result.current.handleIncoming(
+        { type: 'SEEK', currentTime: 10, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    expect(controller.play).not.toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+    expect(controller.seekTo).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale echoes after two rapid local seeks and keeps the latest position', () => {
+    const controller = makeController();
+    const guest = mount({ isHost: false, id: 'guest-1', controller });
+    setParticipants(guest.result, [
+      { peerId: 'guest-1', name: 'G1', isHost: false, role: 'Controller' },
+      { peerId: 'host-1', name: 'Host', isHost: true, role: 'Host' },
+    ]);
+
+    act(() => {
+      guest.result.current.localSeek(10);
+      guest.result.current.localSeek(40);
+    });
+    act(() => {
+      guest.result.current.handleIncoming(
+        { type: 'SEEK', currentTime: 10, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+      guest.result.current.handleIncoming(
+        { type: 'SEEK', currentTime: 40, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledTimes(2);
+    expect(controller.seekTo).toHaveBeenNthCalledWith(1, 10);
+    expect(controller.seekTo).toHaveBeenNthCalledWith(2, 40);
+  });
+
+  it('applies another guest’s host-relayed SEEK', () => {
+    const controller = makeController();
+    const guest = mount({ isHost: false, id: 'guest-2', controller });
+    setParticipants(guest.result, [
+      { peerId: 'guest-1', name: 'G1', isHost: false, role: 'Controller' },
+      { peerId: 'guest-2', name: 'G2', isHost: false, role: 'Viewer' },
+      { peerId: 'host-1', name: 'Host', isHost: true, role: 'Host' },
+    ]);
+
+    act(() => {
+      guest.result.current.handleIncoming(
+        { type: 'SEEK', currentTime: 30, relayedFrom: 'guest-1', senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledWith(30);
   });
 
   it('rejects an operation from a guest without permission at the host', () => {
@@ -212,6 +288,7 @@ describe('useRoomSync · host-authoritative guest operations (#82)', () => {
     expect(host.broadcast).toHaveBeenCalledWith({
       type: 'PLAY',
       currentTime: 30,
+      relayedFrom: 'controller-1',
       senderId: 'host-1',
     });
   });
@@ -257,6 +334,7 @@ describe('useRoomSync · host-authoritative guest operations (#82)', () => {
     expect(host.broadcast).toHaveBeenCalledWith({
       type: 'PAUSE',
       currentTime: 30,
+      relayedFrom: 'viewer-1',
       senderId: 'host-1',
     });
   });

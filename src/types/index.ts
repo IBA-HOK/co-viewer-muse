@@ -140,9 +140,32 @@ export interface ChatMessage {
  * `senderId` lets receivers ignore their own echoes and attribute events.
  */
 export type SyncMessage =
-  | { type: 'PLAY'; currentTime: number; senderId: string }
-  | { type: 'PAUSE'; currentTime: number; senderId: string }
-  | { type: 'SEEK'; currentTime: number; senderId: string }
+  | {
+      type: 'PLAY';
+      currentTime: number;
+      /**
+       * Original sender when the host relays a guest-originated command. Its
+       * `senderId` is rewritten to the host so guests accept it as
+       * host-authoritative; this field lets the originating guest skip its own
+       * relayed echo. Optional for backward compatibility.
+       */
+      relayedFrom?: string;
+      senderId: string;
+    }
+  | {
+      type: 'PAUSE';
+      currentTime: number;
+      /** See `PLAY.relayedFrom`. */
+      relayedFrom?: string;
+      senderId: string;
+    }
+  | {
+      type: 'SEEK';
+      currentTime: number;
+      /** See `PLAY.relayedFrom`. */
+      relayedFrom?: string;
+      senderId: string;
+    }
   | {
       type: 'SYNC_PING';
       currentTime: number;
@@ -367,7 +390,10 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
     case 'PAUSE':
     case 'SEEK':
       return (
-        typeof value.senderId === 'string' && isFiniteNumber(value.currentTime)
+        typeof value.senderId === 'string' &&
+        isFiniteNumber(value.currentTime) &&
+        (value.relayedFrom === undefined ||
+          typeof value.relayedFrom === 'string')
       );
     case 'SYNC_PING':
       return (
