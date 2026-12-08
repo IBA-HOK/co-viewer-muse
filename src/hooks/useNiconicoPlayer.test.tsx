@@ -180,6 +180,71 @@ describe('useNiconicoPlayer · playerStatusChange', () => {
     expect(result.current.ready).toBe(false);
   });
 
+  it('reloads at the paused position without playing', () => {
+    const { result, emitEvent, emitPlayerStatus } = mountHook();
+    const iframe = document.querySelector('iframe');
+    if (!iframe) throw new Error('niconico iframe not mounted');
+
+    emitEvent('loadComplete');
+    act(() => result.current.seekTo(30));
+    act(() => result.current.pause());
+    emitPlayerStatus(STATUS.PAUSED);
+    emitEvent('error', { code: 'possibly_deleted_video' });
+
+    act(() => result.current.reloadMedia());
+    // Reassigning src replaces the iframe's contentWindow in jsdom, so spy
+    // after the reload to observe only the post-load commands.
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    emitEvent('loadComplete');
+
+    const commands = postMessage.mock.calls.map(
+      ([message]) => message as { eventName?: string; data?: { time?: number } }
+    );
+    const seek = commands.find((message) => message.eventName === 'seek');
+    expect(seek?.data?.time).toBe(30000);
+    expect(commands.map((message) => message.eventName)).not.toContain('play');
+  });
+
+  it('reloads at the playing position and resumes playback', () => {
+    const { result, emitEvent, emitPlayerStatus } = mountHook();
+    const iframe = document.querySelector('iframe');
+    if (!iframe) throw new Error('niconico iframe not mounted');
+
+    emitEvent('loadComplete');
+    act(() => result.current.seekTo(30));
+    emitPlayerStatus(STATUS.PLAYING);
+    emitEvent('error', { code: 'possibly_deleted_video' });
+
+    act(() => result.current.reloadMedia());
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    emitEvent('loadComplete');
+
+    const commands = postMessage.mock.calls.map(
+      ([message]) => message as { eventName?: string; data?: { time?: number } }
+    );
+    const seek = commands.find((message) => message.eventName === 'seek');
+    expect(seek?.data?.time).toBe(30000);
+    expect(commands.map((message) => message.eventName)).toContain('play');
+  });
+
+  it('keeps the 0s autoplay behaviour for a first-load error', () => {
+    const { result, emitEvent } = mountHook();
+    const iframe = document.querySelector('iframe');
+    if (!iframe) throw new Error('niconico iframe not mounted');
+
+    emitEvent('error', { code: 'possibly_deleted_video' });
+    act(() => result.current.reloadMedia());
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    emitEvent('loadComplete');
+
+    const commands = postMessage.mock.calls.map(
+      ([message]) => message as { eventName?: string; data?: { time?: number } }
+    );
+    const seek = commands.find((message) => message.eventName === 'seek');
+    expect(seek?.data?.time).toBe(0);
+    expect(commands.map((message) => message.eventName)).toContain('play');
+  });
+
   it('does not auto-play after loadComplete when paused during loading, but applies the seek', () => {
     const { result, emitEvent } = mountHook();
     const iframe = document.querySelector('iframe');

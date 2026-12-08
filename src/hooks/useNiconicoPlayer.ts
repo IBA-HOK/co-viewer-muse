@@ -320,12 +320,22 @@ export function useNiconicoPlayer(
    * `loadedVideoIdRef` are still set, so a normal `loadMedia` call would be a
    * no-op. Clearing the ref and reusing `loadMedia` also resets error, ready,
    * pendingSeek and shouldPlay before reassigning the iframe src.
+   *
+   * A recovery reload must not discard where the user was or whether they were
+   * playing: preserve both across `loadMedia` (which deliberately resets to
+   * 0s + autoplay for a brand-new video) and re-queue the seek/play intent for
+   * the next `loadComplete`.
    */
   const reloadMedia = useCallback(() => {
     const videoId = loadedVideoIdRef.current;
     if (!videoId) return;
+    const resumeTime = currentTimeRef.current;
+    const resumePlay = shouldPlayRef.current || isPlayingRef.current;
     loadedVideoIdRef.current = null;
     loadMedia(videoId);
+    currentTimeRef.current = resumeTime;
+    pendingSeekRef.current = resumeTime;
+    shouldPlayRef.current = resumePlay;
   }, [loadMedia]);
 
   const play = useCallback(() => {
