@@ -26,6 +26,19 @@ function Harness(props: {
   return <video ref={local.mediaRef} data-testid="swap-video" />;
 }
 
+function MultiHarness(props: {
+  urlsRef: MutableRefObject<Record<string, string>>;
+  onLocalEvent: (e: LocalPlayerEvent) => void;
+}) {
+  const local = useLocalFilePlayer({
+    isRemoteSyncingRef: { current: false } as MutableRefObject<boolean>,
+    onLocalEvent: props.onLocalEvent,
+    resolveUrl: (videoId) => props.urlsRef.current[videoId] ?? null,
+  });
+  latest = local;
+  return <video ref={local.mediaRef} data-testid="multi-video" />;
+}
+
 function setMediaState(
   el: HTMLVideoElement,
   state: Partial<{
@@ -110,5 +123,48 @@ describe('useLocalFilePlayer · preview -> full-quality swap (#83)', () => {
 
     expect(video.currentTime).toBe(33);
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  });
+});
+
+describe('useLocalFilePlayer · different item URL swap', () => {
+  it('does not carry the previous item time/playing state into a same-item swap', () => {
+    const urlsRef = {
+      current: { 'local-a': 'blob:a', 'local-b': 'blob:b' },
+    };
+    const onLocalEvent = vi.fn();
+    const view = render(
+      <MultiHarness urlsRef={urlsRef} onLocalEvent={onLocalEvent} />
+    );
+    const video = view.getByTestId('multi-video') as HTMLVideoElement;
+    setMediaState(video, {
+      currentTime: 0,
+      readyState: 4,
+      paused: true,
+      ended: false,
+    });
+
+    // Item A is at 100s and playing.
+    act(() => latest!.loadMedia('local-a'));
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    setMediaState(video, { currentTime: 100, paused: false });
+    act(() => video.dispatchEvent(new Event('timeupdate')));
+    act(() => video.dispatchEvent(new Event('play')));
+
+    // Item B is loaded at 0s and paused.
+    act(() => latest!.loadMedia('local-b'));
+    setMediaState(video, { currentTime: 0, paused: true });
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    expect(video.currentTime).toBe(0);
+
+    onLocalEvent.mockClear();
+    // Only B's URL is replaced (same videoId).
+    urlsRef.current = { ...urlsRef.current, 'local-b': 'blob:b2' };
+    act(() => latest!.loadMedia('local-b'));
+    setMediaState(video, { currentTime: 0, paused: true });
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+
+    expect(video.currentTime).toBe(0);
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    expect(onLocalEvent).not.toHaveBeenCalled();
   });
 });

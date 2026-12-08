@@ -347,6 +347,12 @@ export function useLocalFilePlayer(
       // (or a manual re-bind). Keep the playhead and playing state instead of
       // restarting the item from 0.
       const isSameVideoSwap = previousVideoId === videoId;
+      if (!isSameVideoSwap) {
+        // A different item must not inherit the previous item's playhead or
+        // playing state when its URL is later replaced.
+        lastKnownTimeRef.current = 0;
+        lastKnownPlayingRef.current = false;
+      }
       const resumeAt =
         isSameVideoSwap && el.readyState >= 1
           ? el.currentTime > 0
