@@ -53,6 +53,10 @@ interface PendingCall {
 /** How long an unverified media call may wait for its VC_PEER update. */
 const PENDING_CALL_GRACE_MS = 5000;
 
+/** Bounded backoff for re-issuing a media call that never established. */
+const CALL_RETRY_BASE_MS = 1000;
+const CALL_RETRY_MAX_MS = 10000;
+
 /**
  * iOS (Safari / WKWebView = Brave・Chrome含む全iOSブラウザ) か否か。
  * iOS WebKit には「AudioContext.createMediaStreamDestination() の出力を
@@ -117,6 +121,12 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const masterGainRef = useRef<GainNode | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef<Map<string, MediaConnection>>(new Map());
+  /** Outgoing calls we initiated, so their failure can trigger a retry. */
+  const outgoingCallsRef = useRef<Map<string, MediaConnection>>(new Map());
+  /** Pending retry timers, one per peer. */
+  const retryTimersRef = useRef<Map<string, number>>(new Map());
+  /** Consecutive failed attempts per peer; reset once a stream arrives. */
+  const retryAttemptsRef = useRef<Map<string, number>>(new Map());
   const answeredRef = useRef<Set<string>>(new Set());
   /** Unverified incoming calls waiting for the peer to appear in vcPeers. */
   const pendingCallsRef = useRef<Map<string, PendingCall>>(new Map());
@@ -254,6 +264,71 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     [isCurrentConnection, removeRemoteStream]
   );
 
+  /** Drop a peer's pending retry timer (the backoff attempt count is kept). */
+  const clearPeerRetry = useCallback((peerId: string) => {
+    const timer = retryTimersRef.current.get(peerId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      retryTimersRef.current.delete(peerId);
+    }
+  }, []);
+
+  /** Drop every pending retry and reset all backoff counters. */
+  const clearAllRetries = useCallback(() => {
+    retryTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    retryTimersRef.current.clear();
+    retryAttemptsRef.current.clear();
+  }, []);
+
+  /** A remote stream proved the connection works; restart the backoff. */
+  const resetPeerRetry = useCallback(
+    (peerId: string) => {
+      clearPeerRetry(peerId);
+      retryAttemptsRef.current.delete(peerId);
+    },
+    [clearPeerRetry]
+  );
+
+  // The retry timer and the outgoing-call wiring refer to each other; these
+  // refs break the cycle while keeping both callbacks stable.
+  const startOutgoingCallRef = useRef<(peerId: string) => void>(() => {});
+  const scheduleRetryRef = useRef<(peerId: string) => void>(() => {});
+
+  /**
+   * Schedule a bounded-backoff redial for a peer we are the initiator for.
+   * The retry is a no-op unless the VC is still active, the peer is still in
+   * vcPeers, and no connection is currently registered.
+   */
+  const schedulePeerRetry = useCallback((peerId: string) => {
+    if (!inVcRef.current || !vcPeersRef.current.has(peerId)) return;
+    if (!localStreamRef.current) return;
+    if (connectionsRef.current.has(peerId)) return;
+    if (retryTimersRef.current.has(peerId)) return;
+    const attempt = retryAttemptsRef.current.get(peerId) ?? 0;
+    const delay = Math.min(
+      CALL_RETRY_MAX_MS,
+      CALL_RETRY_BASE_MS * Math.pow(2, attempt)
+    );
+    retryAttemptsRef.current.set(peerId, attempt + 1);
+    const timer = window.setTimeout(() => {
+      retryTimersRef.current.delete(peerId);
+      startOutgoingCallRef.current(peerId);
+    }, delay);
+    retryTimersRef.current.set(peerId, timer);
+  }, []);
+
+  const handleOutgoingEnded = useCallback(
+    (peerId: string, call: MediaConnection) => {
+      if (!isCurrentConnection(peerId, call)) return;
+      if (outgoingCallsRef.current.get(peerId) === call) {
+        outgoingCallsRef.current.delete(peerId);
+      }
+      handleConnectionEnded(peerId, call);
+      scheduleRetryRef.current(peerId);
+    },
+    [isCurrentConnection, handleConnectionEnded]
+  );
+
   /** RMS level (0..1) from an analyser's time-domain data. */
   const readLevel = useCallback((analyser: AnalyserNode): number => {
     const buf = new Uint8Array(analyser.fftSize);
@@ -338,6 +413,35 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     },
     [setRemoteStream, attachRemote]
   );
+
+  /** Call a peer we are responsible for dialing, unless one is already live. */
+  const startOutgoingCall = useCallback(
+    (peerId: string) => {
+      if (!inVcRef.current || !vcPeersRef.current.has(peerId)) return;
+      if (connectionsRef.current.has(peerId)) return;
+      if (retryTimersRef.current.has(peerId)) return;
+      const stream = localStreamRef.current;
+      if (!stream) return;
+      const call = peer.callPeer(peerId, stream);
+      if (!call) {
+        scheduleRetryRef.current(peerId);
+        return;
+      }
+      outgoingCallsRef.current.set(peerId, call);
+      connectionsRef.current.set(peerId, call);
+      call.on('stream', (s: MediaStream) => {
+        if (connectionsRef.current.get(peerId) !== call) return;
+        resetPeerRetry(peerId);
+        onRemoteStream(peerId, s);
+      });
+      call.on('close', () => handleOutgoingEnded(peerId, call));
+      call.on('error', () => handleOutgoingEnded(peerId, call));
+    },
+    [peer, onRemoteStream, handleOutgoingEnded, resetPeerRetry]
+  );
+
+  startOutgoingCallRef.current = startOutgoingCall;
+  scheduleRetryRef.current = schedulePeerRetry;
 
   /** Rewire the audio graph to enable/disable the RNNoise worklet in place. */
   const applyNoiseCancel = useCallback((on: boolean) => {
@@ -718,6 +822,8 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     clearPendingCalls();
     connectionsRef.current.forEach((call) => call.close());
     connectionsRef.current.clear();
+    outgoingCallsRef.current.clear();
+    clearAllRetries();
     answeredRef.current.clear();
     setRemoteStreams({});
     releaseAllFallbackAudio();
@@ -766,6 +872,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     stopMeter,
     releaseAllRemoteAnalysers,
     clearPendingCalls,
+    clearAllRetries,
     broadcastVcPeer,
     releaseAllFallbackAudio,
   ]);
@@ -901,6 +1008,16 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   // Mesh maintenance: create outgoing calls for pairs where we are the initiator,
   // and tear down connections to peers who left the VC.
   useEffect(() => {
+    // A retry only makes sense while we are in the VC and the peer remains.
+    retryTimersRef.current.forEach((_timer, peerId) => {
+      if (!inVc || !vcPeers.has(peerId)) {
+        clearPeerRetry(peerId);
+        retryAttemptsRef.current.delete(peerId);
+      }
+    });
+    outgoingCallsRef.current.forEach((_call, peerId) => {
+      if (!vcPeers.has(peerId)) outgoingCallsRef.current.delete(peerId);
+    });
     if (!inVc || !myId || !localStreamRef.current) return;
     if (audioCtxRef.current?.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
     const conns = connectionsRef.current;
@@ -909,16 +1026,7 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       const isInitiator = myId > peerId;
       const existing = conns.get(peerId);
       if (isInitiator && !existing) {
-        const call = peer.callPeer(peerId, localStreamRef.current!);
-        if (call) {
-          conns.set(peerId, call);
-          call.on('stream', (s: MediaStream) => {
-            if (conns.get(peerId) !== call) return;
-            onRemoteStream(peerId, s);
-          });
-          call.on('close', () => handleConnectionEnded(peerId, call));
-          call.on('error', () => handleConnectionEnded(peerId, call));
-        }
+        startOutgoingCall(peerId);
       }
     });
     conns.forEach((call, peerId) => {
@@ -926,10 +1034,22 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
         call.close();
         conns.delete(peerId);
         answeredRef.current.delete(peerId);
+        clearPeerRetry(peerId);
+        retryAttemptsRef.current.delete(peerId);
+        outgoingCallsRef.current.delete(peerId);
         removeRemoteStream(peerId);
       }
     });
-  }, [inVc, myId, vcPeers, peer, onRemoteStream, removeRemoteStream, handleConnectionEnded]);
+  }, [
+    inVc,
+    myId,
+    vcPeers,
+    peer,
+    startOutgoingCall,
+    clearPeerRetry,
+    removeRemoteStream,
+    handleConnectionEnded,
+  ]);
 
   // Auto-leave if the host closes the room.
   useEffect(() => {
@@ -949,12 +1069,14 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
       clearPendingCalls();
       connectionsRef.current.forEach((c) => c.close());
       connectionsRef.current.clear();
+      outgoingCallsRef.current.clear();
+      clearAllRetries();
       releaseAllFallbackAudio();
       releaseAllRemoteAnalysers();
       rawStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioCtxRef.current?.close().catch(() => undefined);
     },
-    [clearPendingCalls, releaseAllFallbackAudio, releaseAllRemoteAnalysers]
+    [clearPendingCalls, clearAllRetries, releaseAllFallbackAudio, releaseAllRemoteAnalysers]
   );
 
   return {
