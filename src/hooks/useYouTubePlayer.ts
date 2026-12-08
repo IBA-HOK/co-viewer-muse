@@ -318,8 +318,26 @@ export function useYouTubePlayer(
             }
           },
           onError: (e: YTPlayerEvent) => {
+            // An errored player is stopped: it must not keep reporting itself as
+            // playing to the room. Remember whether it was playing so a single
+            // PAUSE can align the room and the guests with the stopped player.
+            const wasPlaying = isPlayingRef.current;
+            isPlayingRef.current = false;
+            bufferingRef.current = false;
             // 101 / 150 = owner disabled embedding.
             setError(`YouTube再生エラー (code ${e.data})`);
+            if (wasPlaying) {
+              let time = 0;
+              try {
+                const player = playerRef.current;
+                if (player && typeof player.getCurrentTime === 'function') {
+                  time = player.getCurrentTime();
+                }
+              } catch {
+                // Keep the fallback position when the API is unavailable.
+              }
+              optsRef.current.onLocalEvent({ kind: 'PAUSE', currentTime: time });
+            }
           },
         },
       });
