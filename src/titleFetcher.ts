@@ -252,9 +252,12 @@ async function fetchNicoTitle(videoId: string, signal?: AbortSignal): Promise<st
   return null;
 }
 
-export async function fetchTitle(platform: Platform, videoId: string): Promise<string | null> {
+export async function fetchTitle(
+  platform: Platform,
+  videoId: string,
+  signal?: AbortSignal
+): Promise<string | null> {
   try {
-    const signal = undefined;
     if (platform === 'youtube') return await fetchYouTubeTitle(videoId, signal);
     if (platform === 'niconico') return await fetchNicoTitle(videoId, signal);
     // Local files carry their display name in the queue item; never fetch.

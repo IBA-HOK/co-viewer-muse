@@ -264,6 +264,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   const titleInFlightRef = useRef<Set<string>>(new Set());
   /** Per-item request token, so a stale result (removed/re-added item) is ignored. */
   const titleRequestTokenRef = useRef<Map<string, number>>(new Map());
+  /** In-flight title request per queue item, so removal/unmount can abort it. */
+  const titleAbortRef = useRef<Map<string, AbortController>>(new Map());
   /** Pending retry timers, keyed by queue item id. */
   const titleRetryTimersRef = useRef<Map<string, number>>(new Map());
   /** False only after unmount; a ref update must not cancel in-flight results. */
@@ -374,6 +376,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     titleMountedRef.current = true;
     return () => {
       titleMountedRef.current = false;
+      for (const ctrl of titleAbortRef.current.values()) ctrl.abort();
+      titleAbortRef.current.clear();
       for (const timer of titleRetryTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -388,6 +392,11 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     for (const id of Array.from(titleInFlightRef.current)) {
       if (queueIds.has(id)) continue;
       titleInFlightRef.current.delete(id);
+      const ctrl = titleAbortRef.current.get(id);
+      if (ctrl) {
+        ctrl.abort();
+        titleAbortRef.current.delete(id);
+      }
       titleRequestTokenRef.current.set(
         id,
         (titleRequestTokenRef.current.get(id) ?? 0) + 1
@@ -443,12 +452,14 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         return;
       }
       titleInFlightRef.current.add(item.id);
+      const controller = new AbortController();
+      titleAbortRef.current.set(item.id, controller);
       const token = (titleRequestTokenRef.current.get(item.id) ?? 0) + 1;
       titleRequestTokenRef.current.set(item.id, token);
       void (async () => {
         let title: string | null = null;
         try {
-          title = await fetchTitle(item.platform, item.videoId);
+          title = await fetchTitle(item.platform, item.videoId, controller.signal);
         } catch {
           title = null;
         }
@@ -457,6 +468,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         if (!titleMountedRef.current) return;
         if (titleRequestTokenRef.current.get(item.id) !== token) return;
         titleInFlightRef.current.delete(item.id);
+        titleAbortRef.current.delete(item.id);
         if (title) {
           titleRetryRef.current.delete(item.id);
           titleFailedRef.current.delete(item.id);
