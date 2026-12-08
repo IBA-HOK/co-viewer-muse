@@ -180,6 +180,10 @@ export function useNiconicoPlayer(
   const bufferingRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const shouldPlayRef = useRef(false);
+  // Play intent captured when the embed reports an error. The error handler
+  // clears `isPlayingRef` (the room must stop), but a recovery reload still
+  // needs to know whether playback should resume afterwards.
+  const playIntentOnErrorRef = useRef(false);
   const desiredVolumeRef = useRef(100); // percent, 0..100
   const loadedVideoIdRef = useRef<string | null>(null);
   const lowBandwidthRef = useRef(false);
@@ -272,6 +276,21 @@ export function useNiconicoPlayer(
           break;
         }
         case 'error': {
+          // A failed embed is no longer playing or buffering: stop the room
+          // from re-broadcasting isPlaying:true in sync pings. Remember the
+          // pre-error intent separately so reloadMedia can resume playback.
+          const wasPlaying = isPlayingRef.current;
+          playIntentOnErrorRef.current = wasPlaying;
+          isPlayingRef.current = false;
+          bufferingRef.current = false;
+          // Only a playing -> error transition is a pause. Repeated errors (or
+          // an error before playback started) must not emit another PAUSE.
+          if (wasPlaying) {
+            optsRef.current.onLocalEvent({
+              kind: 'PAUSE',
+              currentTime: currentTimeRef.current,
+            });
+          }
           setError(classifyNicoError(data.data?.code));
           break;
         }
@@ -303,6 +322,7 @@ export function useNiconicoPlayer(
     isPlayingRef.current = false;
     bufferingRef.current = true;
     shouldPlayRef.current = true;
+    playIntentOnErrorRef.current = false;
     pendingSeekRef.current = 0;
     loadedVideoIdRef.current = videoId;
     const referer = typeof window !== 'undefined' ? window.location.href : '';
@@ -330,7 +350,10 @@ export function useNiconicoPlayer(
     const videoId = loadedVideoIdRef.current;
     if (!videoId) return;
     const resumeTime = currentTimeRef.current;
-    const resumePlay = shouldPlayRef.current || isPlayingRef.current;
+    const resumePlay =
+      shouldPlayRef.current ||
+      isPlayingRef.current ||
+      playIntentOnErrorRef.current;
     loadedVideoIdRef.current = null;
     loadMedia(videoId);
     currentTimeRef.current = resumeTime;

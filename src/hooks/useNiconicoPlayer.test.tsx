@@ -149,6 +149,39 @@ describe('useNiconicoPlayer · playerStatusChange', () => {
     expect(onLocalEvent).toHaveBeenNthCalledWith(3, { kind: 'END' });
   });
 
+  it('clears play/buffering state and broadcasts one PAUSE when an error follows PLAYING', () => {
+    const { result, onLocalEvent, emitEvent, emitPlayerStatus } = mountHook();
+
+    emitEvent('loadComplete');
+    emitPlayerStatus(STATUS.PLAYING);
+    emitPlayerStatus(STATUS.BUFFERING);
+    onLocalEvent.mockClear();
+
+    emitEvent('error', { code: 'possibly_deleted_video' });
+
+    expect(result.current.getIsPlaying()).toBe(false);
+    expect(result.current.isBuffering()).toBe(false);
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({ kind: 'PAUSE', currentTime: 0 });
+
+    // A second error must not emit another PAUSE.
+    emitEvent('error', { code: 'possibly_deleted_video' });
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not broadcast PAUSE when an error arrives before PLAYING', () => {
+    const { result, onLocalEvent, emitEvent } = mountHook();
+
+    emitEvent('loadComplete');
+    onLocalEvent.mockClear();
+
+    emitEvent('error', { code: 'possibly_deleted_video' });
+
+    expect(result.current.getIsPlaying()).toBe(false);
+    expect(result.current.isBuffering()).toBe(false);
+    expect(onLocalEvent).not.toHaveBeenCalled();
+  });
+
   it('ignores unknown statuses', () => {
     const { onLocalEvent, emitPlayerStatus } = mountHook();
 
