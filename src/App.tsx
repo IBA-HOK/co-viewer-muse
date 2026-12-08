@@ -144,6 +144,10 @@ export default function App() {
 
   // Local file registry: `File` objects + object URLs never leave this device.
   const localFilesRef = useRef<Map<string, LocalFileEntry>>(new Map());
+  // Per-videoId generation of the guest's manual file selection. A slower
+  // probe/verify for an older selection must not overwrite a newer one.
+  const localSelectionSeqRef = useRef<Map<string, number>>(new Map());
+  const previousLocalQueueVideoIdsRef = useRef<Set<string>>(new Set());
   const [localFilesVersion, setLocalFilesVersion] = useState(0);
   const [localPending, setLocalPending] = useState<PendingLocalFile | null>(null);
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
@@ -522,12 +526,19 @@ export default function App() {
   /** Guest path: probe the selected copy and compare it with the host's meta. */
   const handleSelectLocalFile = useCallback(
     async (videoId: string, file: File) => {
+      const selectionSeq =
+        (localSelectionSeqRef.current.get(videoId) ?? 0) + 1;
+      localSelectionSeqRef.current.set(videoId, selectionSeq);
+      const isLatestSelection = () =>
+        localSelectionSeqRef.current.get(videoId) === selectionSeq;
+
       const hostItem = roomSync.queue.find(
         (q) => q.platform === 'local' && q.videoId === videoId
       );
       if (!hostItem?.local) return;
       try {
         const meta = await probeLocalMedia(file);
+        if (!isLatestSelection()) return;
         // The host shares a sampled fingerprint with the metadata. Verify the
         // selected bytes when it is available so a same-size / duration / name
         // re-encode is not accepted as the host's file. Empty files keep the
@@ -539,6 +550,7 @@ export default function App() {
               file,
               hostItem.local.integrity
             );
+            if (!isLatestSelection()) return;
             if (!integrityOk) {
               setLocalErrors((prev) => ({
                 ...prev,
@@ -551,6 +563,7 @@ export default function App() {
               return;
             }
           } catch {
+            if (!isLatestSelection()) return;
             // Hashing is unavailable (old browser / insecure context). Fall
             // back to the metadata comparison instead of blocking selection.
             integrityUnverified = true;
@@ -565,6 +578,7 @@ export default function App() {
           };
         }
         if (!match.canBind) {
+          if (!isLatestSelection()) return;
           setLocalErrors((prev) => ({
             ...prev,
             [videoId]: match.message ?? 'このファイルは使用できません。',
@@ -575,6 +589,7 @@ export default function App() {
           return;
         }
         if (match.requiresConfirmation) {
+          if (!isLatestSelection()) return;
           setLocalPending({ videoId, file, meta, match });
           setLocalErrors((prev) => {
             if (!prev[videoId]) return prev;
@@ -584,8 +599,10 @@ export default function App() {
           });
           return;
         }
+        if (!isLatestSelection()) return;
         bindLocalFile(videoId, file, meta, match);
       } catch (err) {
+        if (!isLatestSelection()) return;
         setLocalErrors((prev) => ({
           ...prev,
           [videoId]:
@@ -620,6 +637,16 @@ export default function App() {
         .filter((q) => q.platform === 'local')
         .map((q) => q.videoId)
     );
+    // Removing a queue item invalidates any probe/verify still in flight for
+    // it, so its late result cannot resurrect the item's local state.
+    for (const videoId of previousLocalQueueVideoIdsRef.current) {
+      if (liveVideoIds.has(videoId)) continue;
+      localSelectionSeqRef.current.set(
+        videoId,
+        (localSelectionSeqRef.current.get(videoId) ?? 0) + 1
+      );
+    }
+    previousLocalQueueVideoIdsRef.current = liveVideoIds;
     let changed = false;
     for (const [videoId, entry] of Array.from(localFilesRef.current.entries())) {
       if (liveVideoIds.has(videoId)) continue;
