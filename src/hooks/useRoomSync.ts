@@ -1566,6 +1566,15 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         setSyncToleranceLag(0);
         publishFallbackLevel(pauseAt);
         sendPlaybackCommand({ type: 'PAUSE', currentTime: e.currentTime, senderId });
+      } else if (e.kind === 'SEEK') {
+        // The local player already seeked itself; only update the room position
+        // and notify peers. Calling controller.seekTo here would seek twice.
+        const seekAt = Date.now();
+        setCurrentTime(e.currentTime);
+        driftGuardRef.current!.clearHold();
+        driftGuardRef.current!.noteSeek(seekAt);
+        publishFallbackLevel(seekAt);
+        sendPlaybackCommand({ type: 'SEEK', currentTime: e.currentTime, senderId });
       } else if (e.kind === 'END') {
         setPlayingState(false);
         const cur = currentIdRef.current;
