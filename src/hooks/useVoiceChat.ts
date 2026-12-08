@@ -1061,6 +1061,10 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   // Cleanup on unmount.
   useEffect(
     () => () => {
+      // Invalidate any in-flight start so a mic permission granted after the
+      // component unmounts cannot create a stream/AudioContext or join the VC.
+      startSessionRef.current += 1;
+      startingPromiseRef.current = null;
       if (meterTimerRef.current !== undefined) {
         window.clearInterval(meterTimerRef.current);
       }

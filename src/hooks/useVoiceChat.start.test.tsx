@@ -200,6 +200,44 @@ describe('useVoiceChat start cancellation', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it('aborts a pending start when the component unmounts before the mic is granted', async () => {
+    const d = deferred<MediaStream>();
+    const getUserMedia = vi.fn(() => d.promise);
+    stubGetUserMedia(getUserMedia);
+    const track = makeTrack();
+    const stream = makeStream([track]);
+    const broadcastVcPeer = vi.fn();
+
+    const { result, unmount } = renderHook(() =>
+      useVoiceChat({
+        peer: makePeer(),
+        roomSync: makeRoomSync(broadcastVcPeer),
+        isHost: true,
+        myId: 'host-peer',
+      })
+    );
+
+    act(() => {
+      result.current.hostStart();
+    });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(result.current.starting).toBe(true);
+
+    act(() => {
+      unmount();
+    });
+
+    await act(async () => {
+      d.resolve(stream);
+      await d.promise;
+      await Promise.resolve();
+    });
+
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(createdNodes.contexts).toHaveLength(0);
+    expect(broadcastVcPeer).not.toHaveBeenCalledWith(true);
+  });
+
   it('shares one getUserMedia call when hostStart is invoked twice', async () => {
     const d = deferred<MediaStream>();
     const getUserMedia = vi.fn(() => d.promise);
