@@ -52,11 +52,19 @@ function useRoomIdFromUrl(): string | null {
   )[0];
 }
 
-function extractRoomId(input: string): string | null {
+function safeDecodeURIComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function extractRoomId(input: string): string | null {
   const v = input.trim();
   if (!v) return null;
   const match = v.match(/[?&]room=([^&\s]+)/);
-  if (match) return decodeURIComponent(match[1]);
+  if (match) return safeDecodeURIComponent(match[1]);
   return v;
 }
 
