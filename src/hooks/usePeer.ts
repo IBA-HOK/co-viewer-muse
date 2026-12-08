@@ -619,6 +619,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       });
 
       peer.on('connection', (conn) => {
+        if (cancelled) return;
         // A file channel is not the room connection: keep it in its own map
         // and leave the guest/host sync registration untouched.
         if (conn.label === FILE_CHANNEL_LABEL) {
@@ -667,11 +668,16 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       });
 
       peer.on('disconnected', () => {
+        // destroy() emits 'disconnected' synchronously before marking the Peer
+        // destroyed; reconnecting here would start a broker connection that
+        // outlives the unmounted hook.
+        if (cancelled || peer.destroyed) return;
         console.debug('[usePeer] disconnected — IP change suspected — peer.reconnect() keeps ID');
         peer.reconnect();
       });
 
       peer.on('error', () => {
+        if (cancelled) return;
         if (!isHostRef.current) {
           setConnected(false);
           cbRef.current.onHostDisconnected();
@@ -680,6 +686,7 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
       });
 
       peer.on('call', (call) => {
+        if (cancelled) return;
         callHandlerRef.current?.(call);
       });
 
