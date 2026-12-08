@@ -486,6 +486,58 @@ describe('usePeer · pending queue lifecycle', () => {
     expect(conn1.send).not.toHaveBeenCalled();
   });
 
+  it('host drops SYNC_PING queued before open but flushes other messages and sends later pings immediately', () => {
+    const opts = makeOptions(null);
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'host-1'));
+
+    const conn = new peerMock.MockDataConnection('guest-1', {
+      metadata: { name: 'Alice' },
+    });
+    act(() => peer.emit('connection', conn));
+
+    for (let i = 0; i < 3; i += 1) {
+      act(() =>
+        result.current.broadcast({
+          type: 'SYNC_PING',
+          currentTime: i,
+          isPlaying: true,
+          sentAt: 1000 + i,
+          senderId: 'host-1',
+        })
+      );
+    }
+    const queueUpdate: SyncMessage = {
+      type: 'QUEUE_UPDATE',
+      queue: [],
+      currentId: null,
+      currentTime: 0,
+      senderId: 'host-1',
+    };
+    act(() => result.current.broadcast(queueUpdate));
+    expect(conn.send).not.toHaveBeenCalled();
+
+    act(() => openConn(conn));
+
+    // Only the non-ping message survives the flush.
+    expect(conn.send).toHaveBeenCalledTimes(1);
+    expect(conn.send).toHaveBeenCalledWith(queueUpdate);
+
+    const freshPing: SyncMessage = {
+      type: 'SYNC_PING',
+      currentTime: 9,
+      isPlaying: true,
+      sentAt: 2000,
+      senderId: 'host-1',
+    };
+    act(() => result.current.broadcast(freshPing));
+
+    expect(conn.send).toHaveBeenCalledTimes(2);
+    expect(conn.send).toHaveBeenLastCalledWith(freshPing);
+  });
+
   it('guest keeps the host queue when the host conn closes and flushes it on reconnect', () => {
     const opts = makeOptions('room-1');
     const { result } = renderHook(() => usePeer(opts));

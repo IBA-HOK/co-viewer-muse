@@ -109,6 +109,9 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
   }, []);
 
   const enqueue = useCallback((peerIdKey: string, msg: SyncMessage) => {
+    // SYNC_PING is a short-lived time sample superseded by the next periodic
+    // ping, so a stale one must never be replayed when the connection opens.
+    if (msg.type === 'SYNC_PING') return;
     const q = pendingQueueRef.current.get(peerIdKey) ?? [];
     if (q.length >= MAX_QUEUE) {
       q.shift();
