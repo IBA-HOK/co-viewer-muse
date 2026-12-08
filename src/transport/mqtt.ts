@@ -8,20 +8,24 @@ function genId(): string {
   return `co-viewer-${Math.random().toString(36).slice(2, 8)}-${Date.now()}`;
 }
 
+export function topicSegment(value: string): string {
+  return encodeURIComponent(value);
+}
+
 function syncTopic(roomId: string): string {
-  return `co-viewer/${roomId}/sync`;
+  return `co-viewer/${topicSegment(roomId)}/sync`;
 }
 
 function stateTopic(roomId: string): string {
-  return `co-viewer/${roomId}/state`;
+  return `co-viewer/${topicSegment(roomId)}/state`;
 }
 
 function presenceTopic(roomId: string): string {
-  return `co-viewer/${roomId}/presence`;
+  return `co-viewer/${topicSegment(roomId)}/presence`;
 }
 
 function dmTopic(roomId: string, peerId: string): string {
-  return `co-viewer/${roomId}/dm/${peerId}`;
+  return `co-viewer/${topicSegment(roomId)}/dm/${topicSegment(peerId)}`;
 }
 
 function resolvePublishTarget(
