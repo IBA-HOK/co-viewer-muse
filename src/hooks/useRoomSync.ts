@@ -986,6 +986,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // already applied its own PLAY locally, so its relayed echo must not
           // issue a second play command.
           if (msg.relayedFrom === myId) break;
+          // A resume that follows a pause may carry a deliberate host seek
+          // (the host paused, dragged the bar, then pressed play). Detect it
+          // from the paused state before it is overwritten below.
+          const wasPaused = !isPlayingRef.current;
           setPlayingState(true);
           if (!isHost && msg.senderId !== myId) {
             remoteClockRef.current = {
@@ -997,7 +1001,35 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // Re-baseline the discontinuity detector, but keep any already
           // detected host seek: it must still be followed after the resume.
           lastHostPingRef.current = null;
-          applyRemote(() => controllerRef.current?.play());
+          const controller = controllerRef.current;
+          if (
+            !isHost &&
+            msg.senderId !== myId &&
+            wasPaused &&
+            controller &&
+            !driveModeRef.current &&
+            Math.abs(controller.getCurrentTime() - msg.currentTime) >
+              SYNC_DRIFT_THRESHOLD
+          ) {
+            // Treat the jump as an explicit host seek instead of waiting for
+            // the next SYNC_PING (which a fallback hold could delay for a long
+            // time). Clear the hold and start from the host's position.
+            const resumeAt = Date.now();
+            driftGuardRef.current!.clearHold();
+            driftGuardRef.current!.noteSeek(resumeAt);
+            pendingHostSeekRef.current = false;
+            resyncBoostRef.current = false;
+            clearResyncPending();
+            setSyncToleranceLag(0);
+            publishFallbackLevel(resumeAt);
+            setCurrentTime(msg.currentTime);
+            applyRemote(() => {
+              controller.seekTo(msg.currentTime);
+              controller.play();
+            });
+          } else {
+            applyRemote(() => controllerRef.current?.play());
+          }
           break;
         }
         case 'PAUSE': {
