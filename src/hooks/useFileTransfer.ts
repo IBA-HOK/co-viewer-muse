@@ -697,6 +697,12 @@ export function useFileTransfer(
 
   const getPreviewFor = useCallback(
     (local: CurrentLocalFile): Promise<PreviewRendition | null> => {
+      // Never decode a file the transfer limit will reject anyway: WebCodecs
+      // has to read the whole file and can exhaust memory on huge videos.
+      const limit = optsRef.current.maxBytes ?? getMaxTransferBytes();
+      if (local.file.size > limit || local.meta.sizeBytes > limit) {
+        return Promise.resolve(null);
+      }
       const cached = previewCacheRef.current;
       if (
         cached &&
@@ -1467,22 +1473,39 @@ export function useFileTransfer(
     let cancelled = false;
     const current = optsRef.current.currentLocal;
     const prefetch = optsRef.current.prefetchLocal ?? null;
+    const limit = optsRef.current.maxBytes ?? getMaxTransferBytes();
+    const isTooLarge = (local: CurrentLocalFile | null) =>
+      !!local &&
+      (local.file.size > limit || local.meta.sizeBytes > limit);
     const isSuppressed = (peerId: string, videoId: string) =>
       suppressedOffersRef.current.has(`${peerId}:${videoId}`);
     for (const entry of [...outgoingRef.current.values()]) {
       const wanted =
         (entry.purpose === 'playback' &&
           !!current &&
+          !isTooLarge(current) &&
           entry.videoId === current.videoId) ||
         (entry.purpose === 'prefetch' &&
           !!prefetch &&
+          !isTooLarge(prefetch) &&
           prefetch.videoId !== current?.videoId &&
           entry.videoId === prefetch.videoId);
-      if (!wanted) cancelOutgoingEntry(entry, 'queue-changed');
+      if (
+        entry.file.size > limit ||
+        entry.meta.sizeBytes > limit
+      ) {
+        cancelOutgoingEntry(entry, 'too-large');
+      } else if (!wanted) {
+        cancelOutgoingEntry(entry, 'queue-changed');
+      }
     }
 
     // Background prefetch is intentionally offered first and paced.
-    if (prefetch && prefetch.videoId !== current?.videoId) {
+    if (
+      prefetch &&
+      !isTooLarge(prefetch) &&
+      prefetch.videoId !== current?.videoId
+    ) {
       for (const peerId of peers) {
         if (peerId === myId) continue;
         if (isSuppressed(peerId, prefetch.videoId)) continue;
@@ -1493,7 +1516,7 @@ export function useFileTransfer(
       }
     }
 
-    if (current) {
+    if (current && !isTooLarge(current)) {
       void (async () => {
         let preview: PreviewRendition | null = null;
         try {

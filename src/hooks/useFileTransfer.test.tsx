@@ -162,11 +162,11 @@ function createManualChannelPair(): {
   };
 }
 
-async function makeLocalFile(): Promise<{
+async function makeLocalFile(size = 40000): Promise<{
   file: File;
   meta: LocalMediaMeta;
 }> {
-  const bytes = new Uint8Array(40000);
+  const bytes = new Uint8Array(size);
   for (let i = 0; i < bytes.length; i += 1) bytes[i] = i % 251;
   const file = new File([bytes], 'holiday.mp4', { type: 'video/mp4' });
   const integrity = await computeLocalMediaIntegrity(file);
@@ -832,6 +832,167 @@ describe('useFileTransfer', () => {
     ).toBe(true);
 
     act(() => guest.unmount());
+  });
+
+  it('does not preview or offer a current file over maxBytes', async () => {
+    const maxBytes = 1024 * 1024;
+    const { file, meta } = await makeLocalFile(maxBytes + 1);
+    const videoId = 'local-too-large';
+    const channels = createManualChannelPair();
+    const createPreview = vi.fn(async () => ({
+      file: new File([new Uint8Array(100)], 'preview.webm', {
+        type: 'video/webm',
+      }),
+      meta: {
+        ...meta,
+        fileName: 'preview.webm',
+        sizeBytes: 100,
+        mimeType: 'video/webm',
+      },
+      width: 426,
+      height: 240,
+    }));
+    const host = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: true,
+        myId: 'host-1',
+        hostPeerId: 'host-1',
+        peers: ['guest-1'],
+        currentLocal: { videoId, file, meta },
+        activeVideoId: null,
+        hasLocalFile: () => false,
+        channel: channels.host,
+        onFileReceived: vi.fn(),
+        createPreview,
+        maxBytes,
+      })
+    );
+
+    act(() => channels.connect());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    expect(createPreview).not.toHaveBeenCalled();
+    expect(
+      channels.host.sent.filter(
+        (message) =>
+          message.peerId === 'guest-1' &&
+          (message.data as { type?: string; videoId?: string }).type ===
+            'FILE_OFFER' &&
+          (message.data as { videoId?: string }).videoId === videoId
+      )
+    ).toHaveLength(0);
+
+    act(() => host.unmount());
+  });
+
+  it('does not preview or offer a prefetch file over maxBytes', async () => {
+    const maxBytes = 1024 * 1024;
+    const { file, meta } = await makeLocalFile(maxBytes + 1);
+    const videoId = 'local-prefetch-too-large';
+    const channels = createManualChannelPair();
+    const createPreview = vi.fn(async () => null);
+    const host = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: true,
+        myId: 'host-1',
+        hostPeerId: 'host-1',
+        peers: ['guest-1'],
+        currentLocal: null,
+        prefetchLocal: { videoId, file, meta },
+        prefetchVideoId: videoId,
+        activeVideoId: null,
+        hasLocalFile: () => false,
+        channel: channels.host,
+        onFileReceived: vi.fn(),
+        createPreview,
+        maxBytes,
+      })
+    );
+
+    act(() => channels.connect());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    expect(createPreview).not.toHaveBeenCalled();
+    expect(
+      channels.host.sent.filter(
+        (message) =>
+          message.peerId === 'guest-1' &&
+          (message.data as { type?: string; videoId?: string }).type ===
+            'FILE_OFFER' &&
+          (message.data as { videoId?: string }).videoId === videoId
+      )
+    ).toHaveLength(0);
+
+    act(() => host.unmount());
+  });
+
+  it('still previews and offers files at or below maxBytes', async () => {
+    const maxBytes = 40000;
+    const run = async (size: number, videoId: string) => {
+      const { file, meta } = await makeLocalFile(size);
+      const channels = createManualChannelPair();
+      const previewFile = new File(
+        [new Uint8Array(1000)],
+        'preview.webm',
+        { type: 'video/webm' }
+      );
+      const createPreview = vi.fn(async () => ({
+        file: previewFile,
+        meta: {
+          ...meta,
+          fileName: 'preview.webm',
+          sizeBytes: previewFile.size,
+          mimeType: 'video/webm',
+        },
+        width: 426,
+        height: 240,
+      }));
+      const host = renderHook(() =>
+        useFileTransfer({
+          enabled: true,
+          isHost: true,
+          myId: 'host-1',
+          hostPeerId: 'host-1',
+          peers: ['guest-1'],
+          currentLocal: { videoId, file, meta },
+          activeVideoId: null,
+          hasLocalFile: () => false,
+          channel: channels.host,
+          onFileReceived: vi.fn(),
+          createPreview,
+          maxBytes,
+        })
+      );
+
+      act(() => channels.connect());
+      await waitFor(() => {
+        const offers = channels.host.sent.filter(
+          (message) =>
+            message.peerId === 'guest-1' &&
+            (message.data as { type?: string; videoId?: string }).type ===
+              'FILE_OFFER' &&
+            (message.data as { videoId?: string }).videoId === videoId
+        );
+        expect(offers).toHaveLength(2);
+        expect(
+          offers.map(
+            (message) => (message.data as { rendition?: string }).rendition
+          )
+        ).toEqual(['preview', 'full']);
+      });
+      expect(createPreview).toHaveBeenCalledTimes(1);
+
+      act(() => host.unmount());
+    };
+
+    await run(maxBytes, 'local-exact-limit');
+    await run(maxBytes - 1, 'local-under-limit');
   });
 
   it('exposes the dedicated label for the PeerJS channel', () => {
