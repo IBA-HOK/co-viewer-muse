@@ -152,7 +152,14 @@ function dedupeParticipants(list: Participant[]): Participant[] {
 }
 
 export function normalizeName(s: string): string {
-  return s.trim().toLowerCase();
+  // NFKC folds full-width forms and composes combining characters so names
+  // that look the same are treated as the same participant name. Collapsing
+  // runs of whitespace keeps e.g. "Alice  Smith" and "Alice Smith" equal.
+  return s
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 }
 
 const HOST_NAME_SUFFIX = ' (Host)';
@@ -182,17 +189,22 @@ export function canonicalParticipantName(p: Participant): string {
 function uniqueGuestFallbackName(
   base: string,
   participants: Participant[],
-  peerId: string
+  peerId: string,
+  duplicateStyle = false
 ): string {
   const used = new Set(
     participants
       .filter((p) => p.peerId !== peerId)
       .map((p) => canonicalParticipantName(p))
   );
-  let candidate = base;
+  let candidate = base.slice(0, MAX_CHAT_NAME_LENGTH);
   let suffix = 2;
   while (used.has(normalizeName(candidate))) {
-    candidate = `${base}-${suffix}`;
+    const suffixText = duplicateStyle ? ` (${suffix})` : `-${suffix}`;
+    const stem = base
+      .slice(0, Math.max(1, MAX_CHAT_NAME_LENGTH - suffixText.length))
+      .trimEnd();
+    candidate = `${stem || 'Guest'}${suffixText}`;
     suffix += 1;
   }
   return candidate;
@@ -1928,8 +1940,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         return;
       }
       // A guest must not take the host's base name. Host collisions use a
-      // unique fallback instead of evicting the host, while the existing
-      // non-host duplicate eviction below is unchanged.
+      // unique fallback instead of evicting the host.
       if (
         participantsRef.current.some(
           (p) => p.isHost && p.peerId !== peerId && canonicalParticipantName(p) === norm
@@ -1942,10 +1953,32 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         );
         norm = normalizeName(displayName);
       }
-      const evictPeerId = participantsRef.current.find(
+      const existingPeer = participantsRef.current.some(
+        (p) => p.peerId === peerId
+      );
+      const sameNamePeer = participantsRef.current.find(
         (p) => !p.isHost && canonicalParticipantName(p) === norm && p.peerId !== peerId
-      )?.peerId;
-      const rememberedRole = controllerMemoryRef.current.has(norm) ? ('Controller' as Role) : ('Viewer' as Role);
+      );
+      // A new peer must never displace an already connected guest that has
+      // the same canonical name. A same-peerId reconnect keeps the previous
+      // behaviour of replacing the occupant of the requested name.
+      const evictPeerId = existingPeer ? sameNamePeer?.peerId : undefined;
+      // Controller memory restores a role only when nobody with that name is
+      // still connected. Otherwise the newcomer could inherit the role from a
+      // Controller who is still in the room.
+      const rememberedRole: Role =
+        !sameNamePeer && controllerMemoryRef.current.has(norm)
+          ? 'Controller'
+          : 'Viewer';
+      if (sameNamePeer && !existingPeer) {
+        displayName = uniqueGuestFallbackName(
+          displayName,
+          participantsRef.current,
+          peerId,
+          true
+        );
+        norm = normalizeName(displayName);
+      }
       const role: Role = driveModeRef.current ? 'Controller' : rememberedRole;
       if (role === 'Controller') controllerMemoryRef.current.add(norm);
       const filtered = evictPeerId

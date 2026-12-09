@@ -171,8 +171,8 @@ describe('backoff progression', () => {
   });
 });
 
-describe('dedupe after 3 rejoins stable', () => {
-  it('same name diff peerId x3 → participants length 2', () => {
+describe('same-name joins stay connected with unique names', () => {
+  it('same name diff peerId x3 keeps every participant', () => {
     const { result } = createHostHook();
     act(() => {
       result.current.onGuestJoined('peer-a', 'Alice');
@@ -184,11 +184,15 @@ describe('dedupe after 3 rejoins stable', () => {
       result.current.onGuestJoined('peer-c', 'Alice');
     });
     const participants = result.current.participants;
-    expect(participants.length).toBe(2);
+    expect(participants.length).toBe(4);
     const guests = participants.filter((p) => !p.isHost);
-    expect(guests.length).toBe(1);
-    expect(guests[0].peerId).toBe('peer-c');
-    expect(guests[0].name).toBe('Alice');
+    expect(guests.length).toBe(3);
+    expect(guests.map((p) => p.peerId)).toEqual(['peer-a', 'peer-b', 'peer-c']);
+    expect(guests.map((p) => p.name)).toEqual([
+      'Alice',
+      'Alice (2)',
+      'Alice (3)',
+    ]);
   });
 });
 

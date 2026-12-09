@@ -3,10 +3,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useRoomSync } from './useRoomSync';
-
-// helper per spec — future implementation should export normalizeName from useRoomSync
-const normalizeName = (s: string): string => s.trim().toLowerCase();
+import { normalizeName, useRoomSync } from './useRoomSync';
 
 function createHostHook() {
   const broadcast = vi.fn();
@@ -24,67 +21,74 @@ function createHostHook() {
   return { result, broadcast, sendTo };
 }
 
-describe('dedupe repro — peerId-only dedupe bug', () => {
-  it('same nickname rejoin does not inflate count', () => {
-    const { result, broadcast } = createHostHook();
-
-    // initial host seeded via useEffect
-    // first join Alice as peer-abc
-    act(() => {
-      result.current.onGuestJoined('peer-abc', 'Alice');
-    });
-    // second join same normalized name different peerId (simulates reload with new PeerJS ID, same nickname from localStorage)
-    act(() => {
-      result.current.onGuestJoined('peer-xyz', 'Alice');
-    });
-
-    // demonstrate normalizeName helper works as spec
-    expect(normalizeName(' Alice ')).toBe(normalizeName('alice'));
-    expect(normalizeName('Alice')).toBe('alice');
-
-    const participants = result.current.participants;
-    // expected after fix: host + one deduped Alice = 2
-    // buggy current: host + peer-abc Alice + peer-xyz Alice = 3
-    expect(participants.length).toBe(2);
-    // only one guest entry for that normalized name
-    const guests = participants.filter((p) => !p.isHost);
-    expect(guests.length).toBe(1);
-    // ensure the surviving entry is the latest peerId
-    expect(guests[0].peerId).toBe('peer-xyz');
-    // also expect broadcast not inflated — should have collapsed earlier event
-    // (optional but documents inflation)
-    void broadcast;
-  });
-
-  it('controller role survives rejoin via name', () => {
+describe('participant dedupe — peerId and canonical name', () => {
+  it('keeps a connected guest and gives a same-name newcomer a unique fallback', () => {
     const { result } = createHostHook();
 
-    // first join Alice as Controller
     act(() => {
       result.current.onGuestJoined('peer-abc', 'Alice');
     });
     act(() => {
-      result.current.delegateController('peer-abc', 'Controller');
+      result.current.onGuestJoined('peer-xyz', 'Alice');
     });
 
-    // verify peer-abc is Controller
-    let alice = result.current.participants.find((p) => p.peerId === 'peer-abc');
-    expect(alice?.role).toBe('Controller');
+    expect(normalizeName(' Alice ')).toBe(normalizeName('alice'));
+    expect(normalizeName('Ａｌｉｃｅ')).toBe(normalizeName('Alice'));
 
-    // simulate reload: new peerId same nickname
+    const participants = result.current.participants;
+    // The connected peer must stay in the roster; the newcomer gets a
+    // non-conflicting display name instead of evicting them.
+    expect(participants.length).toBe(3);
+    const guests = participants.filter((p) => !p.isHost);
+    expect(guests.length).toBe(2);
+    expect(guests.find((p) => p.peerId === 'peer-abc')?.name).toBe('Alice');
+    expect(guests.find((p) => p.peerId === 'peer-xyz')?.name).toBe('Alice (2)');
+    const canonicalNames = guests.map((p) => normalizeName(p.name));
+    expect(new Set(canonicalNames).size).toBe(canonicalNames.length);
+  });
+
+  it('does not let a newcomer displace or inherit from a connected Controller', () => {
+    const { result } = createHostHook();
+
+    act(() => {
+      result.current.onGuestJoined('peer-abc', 'Alice');
+      result.current.delegateController('peer-abc', 'Controller');
+    });
     act(() => {
       result.current.onGuestJoined('peer-xyz', 'Alice');
     });
 
-    const newAlice = result.current.participants.find((p) => p.peerId === 'peer-xyz');
-    // expected after fix: role remembered via normalized name → Controller
-    // buggy current: controllerMemory keyed by peerId only → Viewer
-    expect(newAlice).toBeDefined();
-    expect(newAlice?.role).toBe('Controller');
+    const controller = result.current.participants.find(
+      (p) => p.peerId === 'peer-abc'
+    );
+    const newcomer = result.current.participants.find(
+      (p) => p.peerId === 'peer-xyz'
+    );
+    expect(controller?.role).toBe('Controller');
+    expect(newcomer?.name).not.toBe('Alice');
+    expect(newcomer?.role).toBe('Viewer');
+  });
 
-    // old peerId should have been evicted (name-based dedupe)
-    expect(result.current.participants.find((p) => p.peerId === 'peer-abc')).toBeUndefined();
-    expect(normalizeName('Alice')).toBe(normalizeName('  ALICE  '));
+  it('restores Controller from memory after the Controller leaves', () => {
+    const { result } = createHostHook();
+
+    act(() => {
+      result.current.onGuestJoined('peer-abc', 'Alice');
+      result.current.delegateController('peer-abc', 'Controller');
+    });
+    act(() => {
+      result.current.onGuestLeft('peer-abc');
+    });
+    act(() => {
+      result.current.onGuestJoined('peer-c', 'Alice');
+    });
+
+    expect(
+      result.current.participants.find((p) => p.peerId === 'peer-abc')
+    ).toBeUndefined();
+    expect(
+      result.current.participants.find((p) => p.peerId === 'peer-c')?.role
+    ).toBe('Controller');
   });
 
   it('peer.on connection double-fire idempotent', () => {
@@ -108,8 +112,7 @@ describe('dedupe repro — peerId-only dedupe bug', () => {
     // host + one guest = 2 total
     expect(participants.length).toBe(2);
 
-    // double-fire should not broadcast twice — currently does
-    // filter broadcasts for PARTICIPANTS to be precise
+    // double-fire should not broadcast twice
     const participantBroadcasts = broadcast.mock.calls.filter(
       (c) => (c[0] as { type: string })?.type === 'PARTICIPANTS'
     );
