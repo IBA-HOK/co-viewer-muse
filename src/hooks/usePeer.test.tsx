@@ -405,6 +405,80 @@ describe('usePeer · stale DataConnection identity guards', () => {
   });
 });
 
+describe('usePeer · peer error classification', () => {
+  beforeEach(() => {
+    peerMock.MockPeer.instances.length = 0;
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function setupConnectedGuest(): {
+    opts: UsePeerOptions;
+    result: { current: ReturnType<typeof usePeer> };
+    peer: InstanceType<typeof peerMock.MockPeer>;
+  } {
+    const opts = makeOptions('room-1');
+    const { result } = renderHook(() => usePeer(opts));
+
+    const peer = peerMock.MockPeer.instances[0];
+    act(() => peer.emit('open', 'guest-self'));
+    const conn = peer.connections[0];
+    act(() => openConn(conn));
+
+    expect(result.current.connected).toBe(true);
+    expect(opts.onConnected).toHaveBeenCalledTimes(1);
+    // Ignore the initial connection when asserting that no reconnect happens.
+    peer.connect.mockClear();
+    return { opts, result, peer };
+  }
+
+  it.each(['peer-unavailable', 'webrtc'])(
+    'guest keeps the host session for a %s peer error',
+    (type) => {
+      const { opts, result, peer } = setupConnectedGuest();
+      const message =
+        type === 'peer-unavailable'
+          ? 'Could not connect to peer guest-2'
+          : 'MediaConnection failed';
+
+      act(() => peer.emit('error', { type, message }));
+
+      expect(result.current.connected).toBe(true);
+      expect(opts.onHostDisconnected).not.toHaveBeenCalled();
+
+      // Neither the backoff timer nor a new host connection may be started.
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(peer.connect).not.toHaveBeenCalled();
+      expect(opts.onHostDisconnected).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['network', 'server-error'])(
+    'guest treats a %s peer error as a host disconnect',
+    (type) => {
+      const { opts, result, peer } = setupConnectedGuest();
+
+      act(() => peer.emit('error', { type }));
+
+      expect(result.current.connected).toBe(false);
+      expect(opts.onHostDisconnected).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(peer.connect).toHaveBeenCalledTimes(1);
+      expect(opts.onHostDisconnected).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
 describe('usePeer · pending queue lifecycle', () => {
   beforeEach(() => {
     peerMock.MockPeer.instances.length = 0;

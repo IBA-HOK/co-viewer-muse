@@ -676,8 +676,16 @@ export function usePeer(opts: UsePeerOptions): UsePeerResult {
         peer.reconnect();
       });
 
-      peer.on('error', () => {
+      peer.on('error', (err) => {
         if (cancelled) return;
+        // `peer-unavailable` and `webrtc` are emitted on the Peer for failures
+        // of an individual call/connection (e.g. a stale VC mesh peer or a
+        // failed MediaConnection). They do not mean the host DataConnection is
+        // gone, so do not tear down the room session for them. Host connection
+        // failures are still detected by CONNECT_TIMEOUT_MS and the host
+        // DataConnection's close/error handlers.
+        const type = (err as { type?: string } | undefined)?.type;
+        if (type === 'peer-unavailable' || type === 'webrtc') return;
         if (!isHostRef.current) {
           setConnected(false);
           cbRef.current.onHostDisconnected();
