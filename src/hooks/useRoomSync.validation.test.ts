@@ -4,7 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useRoomSync } from './useRoomSync';
-import type { Participant, QueueItem, SyncMessage } from '../types';
+import {
+  MAX_SYNC_PARTICIPANTS,
+  MAX_SYNC_QUEUE_ITEMS,
+  type Participant,
+  type QueueItem,
+  type SyncMessage,
+} from '../types';
 
 const QUEUE: QueueItem[] = [
   {
@@ -139,6 +145,75 @@ describe('useRoomSync · untrusted message validation', () => {
     expect(result.current.chat).toHaveLength(1);
     expect(result.current.chat[0].text).toBe('hello');
     expect(result.current.chatSeq).toBe(1);
+  });
+
+  it('ignores over-limit QUEUE_UPDATE and PARTICIPANTS without changing state', () => {
+    const result = mountGuest();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: QUEUE,
+          currentId: QUEUE[0].id,
+          currentTime: 12,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+      result.current.handleIncoming(
+        { type: 'PARTICIPANTS', participants: PARTICIPANTS, senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    expect(result.current.queue).toEqual(QUEUE);
+    expect(result.current.currentId).toBe(QUEUE[0].id);
+    expect(result.current.participants).toEqual(PARTICIPANTS);
+
+    const oversizedQueue: QueueItem[] = Array.from(
+      { length: MAX_SYNC_QUEUE_ITEMS + 1 },
+      (_, index) => ({
+        id: `youtube:video${index}`,
+        platform: 'youtube',
+        videoId: `video${index}`,
+        addedBy: 'Host',
+      })
+    );
+    const oversizedParticipants: Participant[] = Array.from(
+      { length: MAX_SYNC_PARTICIPANTS + 1 },
+      (_, index) => ({
+        peerId: `peer-${index}`,
+        name: `Peer ${index}`,
+        isHost: index === 0,
+        role: index === 0 ? 'Host' : 'Viewer',
+      })
+    );
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: oversizedQueue,
+          currentId: oversizedQueue[0].id,
+          currentTime: 0,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+      result.current.handleIncoming(
+        {
+          type: 'PARTICIPANTS',
+          participants: oversizedParticipants,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(result.current.queue).toEqual(QUEUE);
+    expect(result.current.currentId).toBe(QUEUE[0].id);
+    expect(result.current.participants).toEqual(PARTICIPANTS);
   });
 
   it('still applies valid QUEUE_UPDATE, PARTICIPANTS and CHAT_MESSAGE messages', () => {

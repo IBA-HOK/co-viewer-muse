@@ -246,6 +246,10 @@ const ROLES: readonly Role[] = ['Host', 'Controller', 'Viewer'];
 export const MAX_CHAT_TEXT_LENGTH = 500;
 export const MAX_CHAT_NAME_LENGTH = 24;
 
+/** Maximum array lengths accepted in sync messages from remote peers. */
+export const MAX_SYNC_QUEUE_ITEMS = 1000;
+export const MAX_SYNC_PARTICIPANTS = 128;
+
 /** Bounds for local-media metadata accepted from remote peers. */
 export const MAX_LOCAL_FILE_NAME_LENGTH = 255;
 export const MAX_LOCAL_MIME_LENGTH = 100;
@@ -368,11 +372,19 @@ export function isLocalMediaMeta(value: unknown): value is LocalMediaMeta {
 }
 
 function isQueue(value: unknown): value is QueueItem[] {
-  return Array.isArray(value) && value.every(isQueueItem);
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_SYNC_QUEUE_ITEMS &&
+    value.every(isQueueItem)
+  );
 }
 
 function isParticipants(value: unknown): value is Participant[] {
-  return Array.isArray(value) && value.every(isParticipant);
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_SYNC_PARTICIPANTS &&
+    value.every(isParticipant)
+  );
 }
 
 /**

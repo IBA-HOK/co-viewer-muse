@@ -3,6 +3,8 @@ import {
   isValidSyncMessage,
   MAX_CHAT_NAME_LENGTH,
   MAX_CHAT_TEXT_LENGTH,
+  MAX_SYNC_PARTICIPANTS,
+  MAX_SYNC_QUEUE_ITEMS,
   type Participant,
   type QueueItem,
   type SyncMessage,
@@ -318,6 +320,111 @@ describe('isValidSyncMessage', () => {
     ],
   ])('rejects %s', (_label, value) => {
     expect(isValidSyncMessage(value)).toBe(false);
+  });
+});
+
+describe('isValidSyncMessage · array length limits', () => {
+  function makeQueue(length: number): QueueItem[] {
+    return Array.from({ length }, (_, index) => ({
+      id: `youtube:video${index}`,
+      platform: 'youtube' as const,
+      videoId: `video${index}`,
+      addedBy: 'Host',
+    }));
+  }
+
+  function makeParticipants(length: number): Participant[] {
+    return Array.from({ length }, (_, index) => ({
+      peerId: `peer-${index}`,
+      name: `Peer ${index}`,
+      isHost: index === 0,
+      role: index === 0 ? ('Host' as const) : ('Viewer' as const),
+    }));
+  }
+
+  it(`accepts a QUEUE_UPDATE with exactly MAX_SYNC_QUEUE_ITEMS (${MAX_SYNC_QUEUE_ITEMS}) items`, () => {
+    const queue = makeQueue(MAX_SYNC_QUEUE_ITEMS);
+    expect(
+      isValidSyncMessage({
+        type: 'QUEUE_UPDATE',
+        queue,
+        currentId: queue[0].id,
+        currentTime: 0,
+        senderId: 'host-1',
+      })
+    ).toBe(true);
+  });
+
+  it('rejects a QUEUE_UPDATE with one item over MAX_SYNC_QUEUE_ITEMS', () => {
+    const queue = makeQueue(MAX_SYNC_QUEUE_ITEMS + 1);
+    expect(
+      isValidSyncMessage({
+        type: 'QUEUE_UPDATE',
+        queue,
+        currentId: queue[0].id,
+        currentTime: 0,
+        senderId: 'host-1',
+      })
+    ).toBe(false);
+  });
+
+  it(`accepts PARTICIPANTS with exactly MAX_SYNC_PARTICIPANTS (${MAX_SYNC_PARTICIPANTS}) entries`, () => {
+    const participants = makeParticipants(MAX_SYNC_PARTICIPANTS);
+    expect(
+      isValidSyncMessage({
+        type: 'PARTICIPANTS',
+        participants,
+        senderId: 'host-1',
+      })
+    ).toBe(true);
+  });
+
+  it('rejects PARTICIPANTS with one entry over MAX_SYNC_PARTICIPANTS', () => {
+    const participants = makeParticipants(MAX_SYNC_PARTICIPANTS + 1);
+    expect(
+      isValidSyncMessage({
+        type: 'PARTICIPANTS',
+        participants,
+        senderId: 'host-1',
+      })
+    ).toBe(false);
+  });
+
+  it('rejects a STATE_SNAPSHOT with an over-limit queue', () => {
+    const queue = makeQueue(MAX_SYNC_QUEUE_ITEMS + 1);
+    expect(
+      isValidSyncMessage({
+        type: 'STATE_SNAPSHOT',
+        platform: 'youtube',
+        videoId: 'abc123def45',
+        currentTime: 0,
+        isPlaying: false,
+        queue,
+        currentId: queue[0].id,
+        senderId: 'host-1',
+      })
+    ).toBe(false);
+  });
+
+  it('still accepts ordinary small queue and participant lists', () => {
+    const queue = makeQueue(3);
+    const participants = makeParticipants(3);
+    expect(
+      isValidSyncMessage({
+        type: 'QUEUE_UPDATE',
+        queue,
+        currentId: queue[0].id,
+        currentTime: 0,
+        senderId: 'host-1',
+      })
+    ).toBe(true);
+    expect(
+      isValidSyncMessage({
+        type: 'PARTICIPANTS',
+        participants,
+        senderId: 'host-1',
+      })
+    ).toBe(true);
   });
 });
 
