@@ -366,6 +366,33 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   }, []);
 
   /**
+   * Keep a snapshot that has not been applied yet in step with a newer
+   * authorized playback command. The snapshot is only valid for the media it
+   * was recorded for, so drop it when the current media has changed.
+   */
+  const updatePendingSnapshot = useCallback(
+    (patch: { currentTime?: number; isPlaying?: boolean }) => {
+      const pending = pendingSnapshotRef.current;
+      if (!pending) return;
+      const media = resolveCurrentMedia();
+      if (!media || media.videoId !== pending.videoId) {
+        pendingSnapshotRef.current = null;
+        return;
+      }
+      pendingSnapshotRef.current = {
+        videoId: pending.videoId,
+        currentTime:
+          patch.currentTime === undefined
+            ? pending.currentTime
+            : patch.currentTime,
+        isPlaying:
+          patch.isPlaying === undefined ? pending.isPlaying : patch.isPlaying,
+      };
+    },
+    [resolveCurrentMedia]
+  );
+
+  /**
    * A heartbeat may only correct the video it was sampled from. Pings without
    * an identity come from older clients and keep the legacy behaviour.
    */
@@ -1069,6 +1096,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         if (!hostAcceptsPlaybackFrom(fromPeerId)) return;
         const controller = controllerRef.current;
         if (msg.type === 'PLAY') {
+          updatePendingSnapshot({
+            currentTime: msg.currentTime,
+            isPlaying: true,
+          });
           setPlayingState(true);
           applyRemote(() => controller?.play());
           broadcast({
@@ -1078,6 +1109,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
             senderId,
           });
         } else if (msg.type === 'PAUSE') {
+          updatePendingSnapshot({
+            currentTime: msg.currentTime,
+            isPlaying: false,
+          });
           setPlayingState(false);
           applyRemote(() => controller?.pause());
           broadcast({
@@ -1087,6 +1122,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
             senderId,
           });
         } else {
+          updatePendingSnapshot({ currentTime: msg.currentTime });
           setCurrentTime(msg.currentTime);
           applyRemote(() => controller?.seekTo(msg.currentTime));
           broadcast({
@@ -1148,6 +1184,12 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // already applied its own PLAY locally, so its relayed echo must not
           // issue a second play command.
           if (msg.relayedFrom === myId) break;
+          // A newer authorized command must also update a snapshot that is
+          // still waiting for the controller, or ready would apply stale state.
+          updatePendingSnapshot({
+            currentTime: msg.currentTime,
+            isPlaying: true,
+          });
           // A resume that follows a pause may carry a deliberate host seek
           // (the host paused, dragged the bar, then pressed play). Detect it
           // from the paused state before it is overwritten below.
@@ -1197,6 +1239,10 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         case 'PAUSE': {
           // See PLAY: ignore the host-relayed echo of this guest's own pause.
           if (msg.relayedFrom === myId) break;
+          updatePendingSnapshot({
+            currentTime: msg.currentTime,
+            isPlaying: false,
+          });
           setPlayingState(false);
           if (!isHost && msg.senderId !== myId) {
             remoteClockRef.current = {
@@ -1225,6 +1271,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // rewrites senderId to itself, so relayedFrom identifies the origin.
           if (msg.senderId === myId || msg.relayedFrom === myId) break;
           if (driveModeRef.current && !isHost) break;
+          // A seek only moves the position; keep the pending playback state.
+          updatePendingSnapshot({ currentTime: msg.currentTime });
           const seekAt = Date.now();
           if (!isHost && msg.senderId !== myId) {
             remoteClockRef.current = {
@@ -1711,7 +1759,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(verifiedChat);
       }
     },
-    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState]
+    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState, updatePendingSnapshot]
   );
 
   const reportLocalEvent = useCallback(
@@ -2174,6 +2222,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   );
 
   const onHostLost = useCallback(() => {
+    // A snapshot queued for the old host must not be applied after a lost
+    // connection; it would replay an obsolete position once the player mounts.
+    pendingSnapshotRef.current = null;
     vcActiveRef.current = false;
     vcPeersRef.current = new Set();
     setVcActiveState(false);

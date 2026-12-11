@@ -736,6 +736,75 @@ describe('useRoomSync · STATE_SNAPSHOT before the controller is ready', () => {
     expect(controller.play).not.toHaveBeenCalled();
   });
 
+  it('applies a pause that arrives after the pending snapshot on ready', () => {
+    const result = mountGuestWithoutController();
+
+    act(() => {
+      result.current.handleIncoming(snapshot(true), 'host-1');
+      result.current.handleIncoming(
+        { type: 'PAUSE', currentTime: 50, senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    const controller = makeController();
+    act(() => {
+      result.current.controllerRef.current = controller;
+      result.current.onControllerReady();
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(50);
+    expect(controller.pause).toHaveBeenCalledTimes(1);
+    expect(controller.play).not.toHaveBeenCalled();
+  });
+
+  it('applies a play that arrives after the pending snapshot on ready', () => {
+    const result = mountGuestWithoutController();
+
+    act(() => {
+      result.current.handleIncoming(snapshot(false), 'host-1');
+      result.current.handleIncoming(
+        { type: 'PLAY', currentTime: 50, senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    const controller = makeController();
+    act(() => {
+      result.current.controllerRef.current = controller;
+      result.current.onControllerReady();
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(50);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+
+  it('applies a seek that arrives after the pending snapshot while keeping playback state', () => {
+    const result = mountGuestWithoutController();
+
+    act(() => {
+      result.current.handleIncoming(snapshot(true), 'host-1');
+      result.current.handleIncoming(
+        { type: 'SEEK', currentTime: 100, senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    const controller = makeController();
+    act(() => {
+      result.current.controllerRef.current = controller;
+      result.current.onControllerReady();
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(100);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+
   it('does not apply the previous video position after QUEUE_UPDATE selects another item', () => {
     const result = mountGuestWithoutController();
     const nextQueue: QueueItem[] = [
