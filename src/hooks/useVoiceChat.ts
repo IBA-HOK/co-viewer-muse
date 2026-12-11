@@ -1017,6 +1017,16 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
         }
         return;
       }
+      // Do not register calls for a VC we are not in. vcPeers may still list
+      // the host after leaving, and fromHost is true before JOIN.
+      if (!inVcRef.current) {
+        try {
+          call.close();
+        } catch {
+          /* noop */
+        }
+        return;
+      }
       // Guests may receive the host's call before the host's VC_PEER arrives.
       const fromHost = !isHost && !!peer.roomId && peerId === peer.roomId;
       if (vcPeersRef.current.has(peerId) || fromHost) {

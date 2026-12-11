@@ -311,6 +311,63 @@ describe('useVoiceChat incoming media call validation', () => {
     expect(guest.close).not.toHaveBeenCalled();
   });
 
+  it('closes a host call without registering it before JOIN', () => {
+    const { result, receive } = mountVoice({
+      isHost: false,
+      myId: 'guest-peer',
+      roomId: 'host-1',
+      vcPeers: new Set(['host-1']),
+    });
+    expect(result.current.inVc).toBe(false);
+    const remoteStreamsBefore = result.current.remoteStreams;
+
+    const host = makeCall('host-1');
+    act(() => {
+      receive(host.call);
+    });
+
+    expect(host.answer).not.toHaveBeenCalled();
+    expect(host.close).toHaveBeenCalledTimes(1);
+    expect(result.current.remoteStreams).toBe(remoteStreamsBefore);
+    expect(result.current.remoteStreams['host-1']).toBeUndefined();
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(host.answer).not.toHaveBeenCalled();
+  });
+
+  it('closes a host call after leaving even though vcPeers still lists the host', async () => {
+    const { result, receive } = mountVoice({
+      isHost: false,
+      myId: 'guest-peer',
+      roomId: 'host-1',
+      vcPeers: new Set(['host-1']),
+    });
+    await startVc(result, false);
+
+    act(() => {
+      result.current.leave();
+    });
+    expect(result.current.inVc).toBe(false);
+    const remoteStreamsBefore = result.current.remoteStreams;
+
+    const host = makeCall('host-1');
+    act(() => {
+      receive(host.call);
+    });
+
+    expect(host.answer).not.toHaveBeenCalled();
+    expect(host.close).toHaveBeenCalledTimes(1);
+    expect(result.current.remoteStreams).toBe(remoteStreamsBefore);
+    expect(result.current.remoteStreams['host-1']).toBeUndefined();
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(host.answer).not.toHaveBeenCalled();
+  });
+
   it('accepts the host call immediately on a guest even before VC_PEER arrives', async () => {
     const { result, receive } = mountVoice({
       isHost: false,
