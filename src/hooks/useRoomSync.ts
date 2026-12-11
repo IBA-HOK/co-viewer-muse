@@ -25,6 +25,12 @@ import {
   type RemoteClock,
 } from '../sync/driftGuard';
 
+/**
+ * Maximum number of title requests running at once. Each request fans out to
+ * several proxies, so an unbounded queue would exhaust browser connections.
+ */
+export const TITLE_FETCH_CONCURRENCY = 4;
+
 export interface UseRoomSyncOptions {
   isHost: boolean;
   myId: string | null;
@@ -308,6 +314,8 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   const titleRequestTokenRef = useRef<Map<string, number>>(new Map());
   /** In-flight title request per queue item, so removal/unmount can abort it. */
   const titleAbortRef = useRef<Map<string, AbortController>>(new Map());
+  /** Queue items waiting for a free title-request slot. */
+  const titlePendingRef = useRef<QueueItem[]>([]);
   /** Pending retry timers, keyed by queue item id. */
   const titleRetryTimersRef = useRef<Map<string, number>>(new Map());
   /** False only after unmount; a ref update must not cancel in-flight results. */
@@ -455,6 +463,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     titleMountedRef.current = true;
     return () => {
       titleMountedRef.current = false;
+      titlePendingRef.current = [];
       for (const ctrl of titleAbortRef.current.values()) ctrl.abort();
       titleAbortRef.current.clear();
       for (const timer of titleRetryTimersRef.current.values()) {
@@ -464,8 +473,90 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     };
   }, []);
 
+  /**
+   * Start queued title requests while there is capacity. A completed, failed
+   * or aborted request calls this again so the next pending item starts
+   * immediately instead of waiting for the next render.
+   */
+  const drainTitleQueue = useCallback(() => {
+    if (!titleMountedRef.current) return;
+    while (
+      titleInFlightRef.current.size < TITLE_FETCH_CONCURRENCY &&
+      titlePendingRef.current.length > 0
+    ) {
+      const item = titlePendingRef.current.shift();
+      if (!item) break;
+      if (titleInFlightRef.current.has(item.id)) continue;
+      const retry = titleRetryRef.current.get(item.id) ?? 0;
+      if (retry >= 3) {
+        titleFailedRef.current.add(item.id);
+        continue;
+      }
+      titleInFlightRef.current.add(item.id);
+      const controller = new AbortController();
+      titleAbortRef.current.set(item.id, controller);
+      const token = (titleRequestTokenRef.current.get(item.id) ?? 0) + 1;
+      titleRequestTokenRef.current.set(item.id, token);
+      void (async () => {
+        let title: string | null = null;
+        try {
+          title = await fetchTitle(item.platform, item.videoId, controller.signal);
+        } catch {
+          title = null;
+        }
+        // Results are only discarded on unmount (or when the item was removed
+        // and a newer request for the same id has taken over).
+        if (!titleMountedRef.current) return;
+        if (titleRequestTokenRef.current.get(item.id) !== token) {
+          // The removal/re-add cleanup owns the slot; keep the queue moving.
+          drainTitleQueue();
+          return;
+        }
+        titleInFlightRef.current.delete(item.id);
+        titleAbortRef.current.delete(item.id);
+        if (title) {
+          titleRetryRef.current.delete(item.id);
+          titleFailedRef.current.delete(item.id);
+          const pending = titleRetryTimersRef.current.get(item.id);
+          if (pending != null) {
+            window.clearTimeout(pending);
+            titleRetryTimersRef.current.delete(item.id);
+          }
+          setTitles((prev) =>
+            prev[item.id] === title ? prev : { ...prev, [item.id]: title }
+          );
+          drainTitleQueue();
+          return;
+        }
+        const next = retry + 1;
+        titleRetryRef.current.set(item.id, next);
+        if (next >= 3) {
+          titleFailedRef.current.add(item.id);
+          drainTitleQueue();
+          return;
+        }
+        const pending = titleRetryTimersRef.current.get(item.id);
+        if (pending != null) window.clearTimeout(pending);
+        const timer = window.setTimeout(() => {
+          titleRetryTimersRef.current.delete(item.id);
+          if (!titleMountedRef.current) return;
+          // Re-run the effect without resetting the retry count.
+          setTitleRetryTick((n) => n + 1);
+        }, 3000 * next);
+        titleRetryTimersRef.current.set(item.id, timer);
+        drainTitleQueue();
+      })();
+    }
+  }, []);
+
   useEffect(() => {
     const queueIds = new Set(queue.map((q) => q.id));
+    // Items that were removed while still waiting must never start a request.
+    if (titlePendingRef.current.some((item) => !queueIds.has(item.id))) {
+      titlePendingRef.current = titlePendingRef.current.filter((item) =>
+        queueIds.has(item.id)
+      );
+    }
     // Forget bookkeeping for items that are no longer in the queue. Bumping
     // the request token invalidates any result that is still on its way.
     for (const id of Array.from(titleInFlightRef.current)) {
@@ -515,70 +606,27 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       });
     }
 
+    const pendingIds = new Set(titlePendingRef.current.map((item) => item.id));
     const missing = queue.filter(
       (q) =>
         q.platform !== 'local' &&
         !titles[q.id] &&
         !titleFailedRef.current.has(q.id) &&
         !titleInFlightRef.current.has(q.id) &&
-        !titleRetryTimersRef.current.has(q.id)
+        !titleRetryTimersRef.current.has(q.id) &&
+        !pendingIds.has(q.id)
     );
-    if (missing.length === 0) return;
-    missing.forEach((item) => {
+    for (const item of missing) {
       const retry = titleRetryRef.current.get(item.id) ?? 0;
       if (retry >= 3) {
         titleFailedRef.current.add(item.id);
-        return;
+        continue;
       }
-      titleInFlightRef.current.add(item.id);
-      const controller = new AbortController();
-      titleAbortRef.current.set(item.id, controller);
-      const token = (titleRequestTokenRef.current.get(item.id) ?? 0) + 1;
-      titleRequestTokenRef.current.set(item.id, token);
-      void (async () => {
-        let title: string | null = null;
-        try {
-          title = await fetchTitle(item.platform, item.videoId, controller.signal);
-        } catch {
-          title = null;
-        }
-        // Results are only discarded on unmount (or when the item was removed
-        // and a newer request for the same id has taken over).
-        if (!titleMountedRef.current) return;
-        if (titleRequestTokenRef.current.get(item.id) !== token) return;
-        titleInFlightRef.current.delete(item.id);
-        titleAbortRef.current.delete(item.id);
-        if (title) {
-          titleRetryRef.current.delete(item.id);
-          titleFailedRef.current.delete(item.id);
-          const pending = titleRetryTimersRef.current.get(item.id);
-          if (pending != null) {
-            window.clearTimeout(pending);
-            titleRetryTimersRef.current.delete(item.id);
-          }
-          setTitles((prev) =>
-            prev[item.id] === title ? prev : { ...prev, [item.id]: title }
-          );
-          return;
-        }
-        const next = retry + 1;
-        titleRetryRef.current.set(item.id, next);
-        if (next >= 3) {
-          titleFailedRef.current.add(item.id);
-          return;
-        }
-        const pending = titleRetryTimersRef.current.get(item.id);
-        if (pending != null) window.clearTimeout(pending);
-        const timer = window.setTimeout(() => {
-          titleRetryTimersRef.current.delete(item.id);
-          if (!titleMountedRef.current) return;
-          // Re-run the effect without resetting the retry count.
-          setTitleRetryTick((n) => n + 1);
-        }, 3000 * next);
-        titleRetryTimersRef.current.set(item.id, timer);
-      })();
-    });
-  }, [queue, titles, titleRetryTick]);
+      titlePendingRef.current.push(item);
+      pendingIds.add(item.id);
+    }
+    drainTitleQueue();
+  }, [queue, titles, titleRetryTick, drainTitleQueue]);
 
   /**
    * Update the playing state and its ref together. Queue switching/removal can
