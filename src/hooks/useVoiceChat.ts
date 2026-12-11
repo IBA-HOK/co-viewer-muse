@@ -167,7 +167,8 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const retryTimersRef = useRef<Map<string, number>>(new Map());
   /** Consecutive failed attempts per peer; reset once a stream arrives. */
   const retryAttemptsRef = useRef<Map<string, number>>(new Map());
-  const answeredRef = useRef<Set<string>>(new Set());
+  /** The call we answered per peer, so a replacement call can be answered too. */
+  const answeredRef = useRef<Map<string, MediaConnection>>(new Map());
   /** Unverified incoming calls waiting for the peer to appear in vcPeers. */
   const pendingCallsRef = useRef<Map<string, PendingCall>>(new Map());
   const meterTimerRef = useRef<number | undefined>(undefined);
@@ -727,10 +728,10 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
     if (!inVcRef.current || !localStreamRef.current) return;
     if (audioCtxRef.current?.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
     connectionsRef.current.forEach((call, peerId) => {
-      if (!answeredRef.current.has(peerId)) {
+      if (answeredRef.current.get(peerId) !== call) {
         try {
           call.answer(localStreamRef.current!);
-          answeredRef.current.add(peerId);
+          answeredRef.current.set(peerId, call);
         } catch {
           /* noop */
         }
@@ -777,7 +778,21 @@ export function useVoiceChat(opts: UseVoiceChatOptions): UseVoiceChatResult {
   const acceptIncomingCall = useCallback(
     (call: MediaConnection) => {
       const peerId = call.peer;
+      const previous = connectionsRef.current.get(peerId);
       connectionsRef.current.set(peerId, call);
+      if (previous && previous !== call) {
+        // A re-negotiated/re-sent call replaces the old one for this peer.
+        // Register the new call first so late events from the old call fail
+        // the isCurrentConnection guard, then release the old stream/nodes and
+        // hang up the old connection instead of leaking it.
+        answeredRef.current.delete(peerId);
+        removeRemoteStream(peerId);
+        try {
+          previous.close();
+        } catch {
+          /* noop */
+        }
+      }
       call.on('stream', (s: MediaStream) => {
         if (!isCurrentConnection(peerId, call)) return;
         onRemoteStream(peerId, s);

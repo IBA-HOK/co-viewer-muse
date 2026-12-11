@@ -500,6 +500,60 @@ describe('useVoiceChat incoming media call validation', () => {
     expect(result.current.audioLevels['guest-1']).toBeUndefined();
   });
 
+  it('answers a re-sent call from the same peer and closes the previous one', async () => {
+    const { result, receive } = mountVoice({
+      isHost: true,
+      myId: 'host-peer',
+      roomId: 'host-peer',
+      vcPeers: new Set(['guest-1']),
+    });
+    await startVc(result, true);
+
+    const call1 = makeCall('guest-1');
+    act(() => {
+      receive(call1.call);
+    });
+    const stream1 = makeStream([makeTrack()]);
+    act(() => {
+      call1.emit('stream', stream1);
+    });
+    expect(result.current.remoteStreams['guest-1']).toBe(stream1);
+    const oldRemoteSource = createdNodes.sources[1];
+
+    const call2 = makeCall('guest-1');
+    act(() => {
+      receive(call2.call);
+    });
+
+    // The second call is answered and the first call is hung up.
+    expect(call2.answer).toHaveBeenCalledTimes(1);
+    expect(call1.answer).toHaveBeenCalledTimes(1);
+    expect(call1.close).toHaveBeenCalledTimes(1);
+    expect(oldRemoteSource.disconnect).toHaveBeenCalled();
+    expect(result.current.remoteStreams['guest-1']).toBeUndefined();
+
+    const stream2 = makeStream([makeTrack()]);
+    act(() => {
+      call2.emit('stream', stream2);
+    });
+    expect(result.current.remoteStreams['guest-1']).toBe(stream2);
+    const newRemoteSource = createdNodes.sources[createdNodes.sources.length - 1];
+
+    // A late close from the old call must not tear down the new connection.
+    act(() => {
+      call1.emit('close');
+    });
+    expect(result.current.remoteStreams['guest-1']).toBe(stream2);
+    expect(newRemoteSource.disconnect).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.leave();
+    });
+    expect(call2.close).toHaveBeenCalledTimes(1);
+    expect(call1.close).toHaveBeenCalledTimes(1);
+    expect(newRemoteSource.disconnect).toHaveBeenCalled();
+  });
+
   it('still releases remote analyser nodes when a peer closes its call', async () => {
     const { result, receive } = mountVoice({
       isHost: true,
