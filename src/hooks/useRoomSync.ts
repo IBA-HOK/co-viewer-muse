@@ -343,6 +343,40 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       : null;
   }, [queue, currentId]);
 
+  /**
+   * Resolve the current media from the synchronous refs. A callback that has
+   * just committed a queue/pointer change (e.g. `localLoadMedia`) must not use
+   * the render-derived `currentMedia`, which still points at the old item.
+   */
+  const resolveCurrentMedia = useCallback((): CurrentMedia | null => {
+    const id = currentIdRef.current;
+    if (!id) return null;
+    const it = queueRef.current.find((q) => q.id === id);
+    return it
+      ? { platform: it.platform, videoId: it.videoId, local: it.local }
+      : null;
+  }, []);
+
+  /**
+   * A heartbeat may only correct the video it was sampled from. Pings without
+   * an identity come from older clients and keep the legacy behaviour.
+   */
+  const syncPingMatchesCurrentMedia = useCallback(
+    (msg: Extract<SyncMessage, { type: 'SYNC_PING' }>): boolean => {
+      if (msg.platform === undefined && msg.videoId === undefined) return true;
+      const media = resolveCurrentMedia();
+      if (!media) return false;
+      if (msg.platform !== undefined && msg.platform !== media.platform) {
+        return false;
+      }
+      if (msg.videoId !== undefined && msg.videoId !== media.videoId) {
+        return false;
+      }
+      return true;
+    },
+    [resolveCurrentMedia]
+  );
+
   // Keep refs in sync for use inside stable callbacks.
   useEffect(() => {
     participantsRef.current = participants;
@@ -845,14 +879,32 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     // No player yet: a fixed 0s/paused ping would make guests pause.
     if (!controller) return;
     if (!shouldEmitSyncPingRef.current()) return;
+    const media = resolveCurrentMedia();
+    if (media?.platform === 'youtube') {
+      // A YouTube player that is still loading (or was just switched) reports
+      // 0s / paused until the new position is known. Broadcasting that sample
+      // would rewind or pause every guest, so wait for the first real state.
+      if (controller.isPositionReady) {
+        if (!controller.isPositionReady()) return;
+      } else if (
+        controller.isBuffering?.() ||
+        (controller.getCurrentTime() === 0 && !controller.getIsPlaying())
+      ) {
+        // Lightweight/legacy controllers do not expose `isPositionReady`.
+        return;
+      }
+    }
+    const currentTime = controller.getCurrentTime();
+    const isPlaying = controller.getIsPlaying();
     broadcast({
       type: 'SYNC_PING',
-      currentTime: controller.getCurrentTime(),
-      isPlaying: controller.getIsPlaying(),
+      currentTime,
+      isPlaying,
       sentAt: Date.now(),
+      ...(media ? { platform: media.platform, videoId: media.videoId } : {}),
       senderId: myId ?? '',
     });
-  }, [broadcast, myId]);
+  }, [broadcast, myId, resolveCurrentMedia]);
 
   /**
    * Replay the host's current room state directly to one peer. Used both for
@@ -1158,6 +1210,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
             if (msg.senderId !== fromPeerId) return;
             if (!isFromHostAuthority(fromPeerId)) return;
           }
+          // A delayed heartbeat from the previously loaded video must not
+          // seek/pause the new one. Legacy pings without identity still apply.
+          if (!syncPingMatchesCurrentMedia(msg)) return;
           markRoomStateReceived();
           isPlayingRef.current = msg.isPlaying;
           if (driveModeRef.current && !isHost) break;

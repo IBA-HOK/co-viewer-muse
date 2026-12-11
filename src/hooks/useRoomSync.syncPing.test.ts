@@ -267,3 +267,188 @@ describe('useRoomSync · SYNC_PING with the Niconico player buffering', () => {
     expect(pings[0]).toMatchObject({ type: 'SYNC_PING', isPlaying: true });
   });
 });
+
+describe('useRoomSync · SYNC_PING media identity', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('broadcasts the current media identity with periodic host pings', () => {
+    const controller = makeController(true);
+    const { result, broadcast } = mountHost(controller, () => true);
+
+    act(() => {
+      result.current.localLoadMedia('youtube', 'abc123def45');
+    });
+    broadcast.mockClear();
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+
+    const pings = syncPings(broadcast);
+    expect(pings).toHaveLength(1);
+    expect(pings[0]).toMatchObject({
+      type: 'SYNC_PING',
+      platform: 'youtube',
+      videoId: 'abc123def45',
+      currentTime: 12,
+      isPlaying: true,
+    });
+  });
+
+  it('does not broadcast a host ping while YouTube has no confirmed position', () => {
+    let positionReady = false;
+    const controller: PlayerController = {
+      ...makeController(true),
+      isPositionReady: vi.fn(() => positionReady),
+    };
+    const { result, broadcast } = mountHost(controller, () => true);
+
+    act(() => {
+      result.current.localLoadMedia('youtube', 'abc123def45');
+    });
+    broadcast.mockClear();
+
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(syncPings(broadcast)).toHaveLength(0);
+
+    positionReady = true;
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const pings = syncPings(broadcast);
+    expect(pings).toHaveLength(1);
+    expect(pings[0]).toMatchObject({
+      platform: 'youtube',
+      videoId: 'abc123def45',
+    });
+  });
+
+  function mountGuest(controller: PlayerController) {
+    const broadcast = vi.fn();
+    const { result } = renderHook(() =>
+      useRoomSync({
+        isHost: false,
+        myId: 'guest-1',
+        connected: true,
+        myName: 'Guest',
+        broadcast,
+        sendTo: vi.fn(),
+      })
+    );
+    result.current.controllerRef.current = controller;
+    return { result, broadcast };
+  }
+
+  function selectFirstVideo(result: ReturnType<typeof mountGuest>['result']) {
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: [
+            {
+              id: 'youtube:first000001',
+              platform: 'youtube',
+              videoId: 'first000001',
+              addedBy: 'Host',
+            },
+          ],
+          currentId: 'youtube:first000001',
+          currentTime: 0,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+    // Leave the post-load settle window so a valid ping can correct.
+    act(() => {
+      vi.advanceTimersByTime(6_001);
+    });
+  }
+
+  it('ignores a ping for a different videoId instead of seeking or pausing', () => {
+    const controller = makeController(true);
+    const { result } = mountGuest(controller);
+    selectFirstVideo(result);
+    vi.clearAllMocks();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'SYNC_PING',
+          platform: 'youtube',
+          videoId: 'second00001',
+          currentTime: 30,
+          isPlaying: false,
+          sentAt: Date.now(),
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+
+  it('still applies a legacy ping without a media identifier', () => {
+    const controller = makeController(true);
+    const { result } = mountGuest(controller);
+    selectFirstVideo(result);
+    vi.clearAllMocks();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'SYNC_PING',
+          currentTime: 30,
+          isPlaying: true,
+          sentAt: Date.now(),
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledWith(30);
+    expect(controller.play).toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+
+  it('applies a ping that matches the current video identity', () => {
+    const controller = makeController(true);
+    const { result } = mountGuest(controller);
+    selectFirstVideo(result);
+    vi.clearAllMocks();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'SYNC_PING',
+          platform: 'youtube',
+          videoId: 'first000001',
+          currentTime: 30,
+          isPlaying: true,
+          sentAt: Date.now(),
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledWith(30);
+    expect(controller.play).toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+});

@@ -177,6 +177,14 @@ export type SyncMessage =
        * useRoomSync's host-seek detection).
        */
       sentAt?: number;
+      /**
+       * Media identity this sample belongs to. Optional for backward
+       * compatibility: pings from older clients omit both fields and are
+       * still applied. Guests use them to ignore a delayed ping from the
+       * previously playing video right after a switch.
+       */
+      platform?: Platform;
+      videoId?: string;
       senderId: string;
     }
   | { type: 'ROLE_UPDATE'; targetPeerId: string; role: Role; senderId: string }
@@ -412,7 +420,9 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
         typeof value.senderId === 'string' &&
         isFiniteNumber(value.currentTime) &&
         typeof value.isPlaying === 'boolean' &&
-        (value.sentAt === undefined || isFiniteNumber(value.sentAt))
+        (value.sentAt === undefined || isFiniteNumber(value.sentAt)) &&
+        (value.platform === undefined || isPlatform(value.platform)) &&
+        (value.videoId === undefined || typeof value.videoId === 'string')
       );
     case 'ROLE_UPDATE':
       return (
@@ -521,6 +531,13 @@ export interface PlayerController {
   seekTo(seconds: number): void;
   getCurrentTime(): number;
   getIsPlaying(): boolean;
+  /**
+   * True once the current media is loaded far enough that `getCurrentTime()`
+   * is a real playback position. False while the player is still loading or
+   * has just been switched and the API would report a placeholder 0/paused
+   * state. Optional so lightweight test doubles stay valid.
+   */
+  isPositionReady?(): boolean;
   /**
    * True while the player is loading (YouTube BUFFERING / Niconico
    * playerStatus===1). The sync layer must not correct drift during this

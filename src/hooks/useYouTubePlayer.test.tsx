@@ -499,3 +499,34 @@ describe('useYouTubePlayer · YouTube API load failures', () => {
     second.view.unmount();
   });
 });
+
+describe('useYouTubePlayer · position readiness', () => {
+  it('is false until the loaded video reports a real playback state', async () => {
+    const { result } = await mountHookAwaitingReady();
+
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    act(() => player!.emitReady());
+    await waitFor(() => expect(latest?.ready).toBe(true));
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    act(() => result.current.loadMedia('firstVideo01'));
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    act(() => player!.emitState(PLAYER_STATE.PLAYING));
+    expect(result.current.isPositionReady?.()).toBe(true);
+
+    act(() => result.current.loadMedia('nextVideo01'));
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    // CUED / BUFFERING are post-load states: position is still not final.
+    act(() => player!.emitState(PLAYER_STATE.CUED));
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    act(() => player!.emitState(PLAYER_STATE.BUFFERING));
+    expect(result.current.isPositionReady?.()).toBe(false);
+
+    act(() => player!.emitState(PLAYER_STATE.PLAYING));
+    expect(result.current.isPositionReady?.()).toBe(true);
+  });
+});

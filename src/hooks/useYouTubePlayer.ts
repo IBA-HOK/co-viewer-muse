@@ -430,6 +430,23 @@ export function useYouTubePlayer(
     return playerRef.current?.getCurrentTime() ?? 0;
   }, []);
   const getIsPlaying = useCallback(() => isPlayingRef.current, []);
+  const isPositionReady = useCallback(() => {
+    if (!playerReadyRef.current || loadedVideoIdRef.current == null) {
+      return false;
+    }
+    const YT = window.YT;
+    if (!YT) return false;
+    // CUED / UNSTARTED / BUFFERING (and the window before the first state
+    // event) can still report a placeholder position (0) while the newly
+    // loaded video is not ready. Publishing those as a heartbeat would
+    // seek/pause guests on a freshly loaded video.
+    const state = stateRef.current;
+    return (
+      state === YT.PlayerState.PLAYING ||
+      state === YT.PlayerState.PAUSED ||
+      state === YT.PlayerState.ENDED
+    );
+  }, []);
   const isBuffering = useCallback(() => bufferingRef.current, []);
   const getSeekRecoveryMs = useCallback(() => {
     const measuredAt = seekRecoveryAtRef.current;
@@ -512,6 +529,7 @@ export function useYouTubePlayer(
     seekTo,
     getCurrentTime,
     getIsPlaying,
+    isPositionReady,
     isBuffering,
     getSeekRecoveryMs,
     setVolume,
