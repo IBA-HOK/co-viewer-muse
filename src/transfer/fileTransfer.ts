@@ -100,9 +100,17 @@ export interface ChunkFrame {
 
 /** Upper bound used by the transfer UI; mobile devices get the smaller cap. */
 export function getMaxTransferBytes(
-  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  platform = typeof navigator !== 'undefined' ? navigator.platform : '',
+  maxTouchPoints = typeof navigator !== 'undefined'
+    ? navigator.maxTouchPoints
+    : 0
 ): number {
-  return /Mobi|Android|iPhone|iPad|iPod/i.test(userAgent)
+  const isMobileUserAgent = /Mobi|Android|iPhone|iPad|iPod/i.test(userAgent);
+  // iPadOS 13+ Safari can report a desktop Macintosh UA, so a Mac platform
+  // with multi-touch also identifies an iPad.
+  const isIPadOs = platform === 'MacIntel' && maxTouchPoints > 1;
+  return isMobileUserAgent || isIPadOs
     ? MAX_MOBILE_TRANSFER_BYTES
     : MAX_TRANSFER_BYTES;
 }

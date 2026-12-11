@@ -59,6 +59,29 @@ describe('size limits', () => {
     expect(getMaxTransferBytes('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)')).toBe(
       MAX_MOBILE_TRANSFER_BYTES
     );
+    expect(
+      getMaxTransferBytes(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36'
+      )
+    ).toBe(MAX_MOBILE_TRANSFER_BYTES);
+  });
+
+  it('treats desktop-UA iPadOS (MacIntel with multi-touch) as mobile', () => {
+    const macUserAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+    expect(getMaxTransferBytes(macUserAgent, 'MacIntel', 5)).toBe(
+      MAX_MOBILE_TRANSFER_BYTES
+    );
+    expect(getMaxTransferBytes(macUserAgent, 'MacIntel', 0)).toBe(
+      MAX_TRANSFER_BYTES
+    );
+  });
+
+  it('falls back to navigator when called without arguments', () => {
+    expect(() => getMaxTransferBytes()).not.toThrow();
+    expect([MAX_TRANSFER_BYTES, MAX_MOBILE_TRANSFER_BYTES]).toContain(
+      getMaxTransferBytes()
+    );
   });
 });
 
