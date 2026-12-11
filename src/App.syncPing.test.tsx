@@ -96,6 +96,14 @@ describe('App · SYNC_PING while the host tab is hidden', () => {
   beforeEach(() => {
     hidden = false;
     playing = true;
+    vi.mocked(controller.play).mockReset();
+    vi.mocked(controller.play).mockImplementation(() => {
+      playing = true;
+    });
+    vi.mocked(controller.pause).mockReset();
+    vi.mocked(controller.pause).mockImplementation(() => {
+      playing = false;
+    });
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
     vi.useFakeTimers();
     mocks.broadcast.mockReset();
@@ -241,6 +249,167 @@ describe('App · SYNC_PING while the host tab is hidden', () => {
     // Neither the pending visibility-return retries nor a later ping may turn
     // the room back on.
     expect(vi.mocked(controller.play).mock.calls.length).toBe(playCallsBefore);
+    expect(syncPings().some((ping) => ping.isPlaying)).toBe(false);
+  });
+
+  it('re-arms a failed manual gesture resume instead of giving up', () => {
+    render(<App />);
+    act(() => {
+      mocks.roomSync!.controllerRef.current = controller;
+      mocks.roomSync!.localLoadMedia('youtube', 'abc123def45');
+    });
+    mocks.broadcast.mockClear();
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    playing = false;
+    act(() => {
+      mocks.playerProps!.reportLocalEvent({ kind: 'PAUSE', currentTime: 5 });
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(syncPings()).toHaveLength(0);
+
+    // Every automatic tab-return retry fails while the room is still playing.
+    vi.mocked(controller.play).mockImplementation(() => {
+      playing = false;
+    });
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(playing).toBe(false);
+    expect(syncPings()).toHaveLength(0);
+
+    // The first manual tap fails too. The short confirmation timer must re-run
+    // the resume path so a later attempt can still succeed.
+    let manualAttempts = 0;
+    vi.mocked(controller.play).mockImplementation(() => {
+      manualAttempts += 1;
+      if (manualAttempts >= 2) playing = true;
+    });
+    const playCallsBeforeTap = vi.mocked(controller.play).mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event('pointerdown'));
+    });
+    expect(vi.mocked(controller.play).mock.calls.length).toBe(
+      playCallsBeforeTap + 1
+    );
+    expect(playing).toBe(false);
+    expect(syncPings()).toHaveLength(0);
+
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(vi.mocked(controller.play).mock.calls.length).toBe(
+      playCallsBeforeTap + 2
+    );
+    expect(playing).toBe(true);
+
+    mocks.broadcast.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const resumed = syncPings();
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toMatchObject({ type: 'SYNC_PING', isPlaying: true });
+  });
+
+  it('does not play twice when the manual gesture succeeds', () => {
+    render(<App />);
+    act(() => {
+      mocks.roomSync!.controllerRef.current = controller;
+      mocks.roomSync!.localLoadMedia('youtube', 'abc123def45');
+    });
+    mocks.broadcast.mockClear();
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    playing = false;
+    act(() => {
+      mocks.playerProps!.reportLocalEvent({ kind: 'PAUSE', currentTime: 5 });
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(syncPings()).toHaveLength(0);
+
+    // Every automatic retry fails, leaving the gesture path armed.
+    vi.mocked(controller.play).mockImplementation(() => {
+      playing = false;
+    });
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(syncPings()).toHaveLength(0);
+
+    vi.mocked(controller.play).mockImplementation(() => {
+      playing = true;
+    });
+    const playCallsBeforeTap = vi.mocked(controller.play).mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event('pointerdown'));
+    });
+    expect(playing).toBe(true);
+    expect(vi.mocked(controller.play).mock.calls.length).toBe(
+      playCallsBeforeTap + 1
+    );
+
+    // A confirmed gesture must not leave a confirmation timer behind that
+    // calls play a second time.
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(vi.mocked(controller.play).mock.calls.length).toBe(
+      playCallsBeforeTap + 1
+    );
+  });
+
+  it('does not retry or play after the room pauses during a failed manual resume', () => {
+    render(<App />);
+    act(() => {
+      mocks.roomSync!.controllerRef.current = controller;
+      mocks.roomSync!.localLoadMedia('youtube', 'abc123def45');
+    });
+    mocks.broadcast.mockClear();
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    playing = false;
+    act(() => {
+      mocks.playerProps!.reportLocalEvent({ kind: 'PAUSE', currentTime: 5 });
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(syncPings()).toHaveLength(0);
+
+    vi.mocked(controller.play).mockImplementation(() => {
+      playing = false;
+    });
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(syncPings()).toHaveLength(0);
+
+    act(() => {
+      window.dispatchEvent(new Event('pointerdown'));
+    });
+    const playCallsAfterTap = vi.mocked(controller.play).mock.calls.length;
+
+    // The room is paused while the failed gesture is waiting to confirm.
+    act(() => {
+      mocks.playerProps!.reportLocalEvent({ kind: 'PAUSE', currentTime: 5 });
+      vi.advanceTimersByTime(6_000);
+    });
+
+    expect(vi.mocked(controller.play).mock.calls.length).toBe(playCallsAfterTap);
     expect(syncPings().some((ping) => ping.isPlaying)).toBe(false);
   });
 });

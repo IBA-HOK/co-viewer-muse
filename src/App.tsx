@@ -1059,6 +1059,8 @@ export default function App() {
   const gestureResumeRef = useRef<(() => void) | null>(null);
   const gestureResumeTimerRef = useRef<number | null>(null);
   const resumeRetryRef = useRef<ResumeRetryScheduler | null>(null);
+  /** Re-runs the latest tab-return attempt (also drives gesture re-arming). */
+  const tryResumeRef = useRef<((attemptImmediately?: boolean) => void) | null>(null);
 
   const clearGestureResume = useCallback(() => {
     const gestureResume = gestureResumeRef.current;
@@ -1158,7 +1160,7 @@ export default function App() {
   }, [isBackgroundPause, cancelResumeRetries, clearGestureResume]);
 
   useEffect(() => {
-    const tryResume = () => {
+    const tryResume = (attemptImmediately = false) => {
       const ctrl = roomSyncRef.current?.controllerRef.current;
       const rs = roomSyncRef.current;
       if (!ctrl || !rs) return;
@@ -1184,6 +1186,19 @@ export default function App() {
       // state alone is not enough: the local player may still be paused.
       resumePendingRef.current = true;
       bgPauseRef.current = true;
+      if (attemptImmediately) {
+        // A gesture-triggered confirmation timer already waited; try once now
+        // instead of waiting for the scheduler's first 0ms retry.
+        try {
+          ctrl.play();
+        } catch {}
+        if (ctrl.getIsPlaying?.()) {
+          resumePendingRef.current = false;
+          bgPauseRef.current = false;
+          suppressedBackgroundPauseRef.current = false;
+          return;
+        }
+      }
       resumeRetryRef.current = scheduleResumeRetries({
         isRoomPlaying: () => !!roomSyncRef.current?.isPlaying,
         isPlayerPlaying: () => !!roomSyncRef.current?.controllerRef.current?.getIsPlaying?.(),
@@ -1229,9 +1244,38 @@ export default function App() {
         }
         if (!c.getIsPlaying?.()) {
           try { c.play(); } catch {}
+        }
+        if (c.getIsPlaying?.()) {
+          // The gesture (or the pending retries) confirmed playback: the next
+          // SYNC_PING may publish the real playing state again.
+          resumePendingRef.current = false;
+          bgPauseRef.current = false;
+          suppressedBackgroundPauseRef.current = false;
           cancelResumeRetries();
           clearGestureResume();
+          return;
         }
+        // The manual play did not take effect (autoplay restriction or player
+        // not ready yet). Do not drop the retries/gesture path: keep the
+        // pending state and re-run tryResume after a short confirmation window.
+        clearGestureResume();
+        gestureResumeTimerRef.current = window.setTimeout(() => {
+          gestureResumeTimerRef.current = null;
+          const latest = roomSyncRef.current;
+          if (!latest?.isPlaying || isDocumentHidden()) {
+            cancelResumeRetries();
+            clearGestureResume();
+            return;
+          }
+          if (latest.controllerRef.current?.getIsPlaying?.()) {
+            resumePendingRef.current = false;
+            bgPauseRef.current = false;
+            suppressedBackgroundPauseRef.current = false;
+            cancelResumeRetries();
+            return;
+          }
+          tryResumeRef.current?.(true);
+        }, 600);
       };
       gestureResumeRef.current = gestureResume;
       window.addEventListener('pointerdown', gestureResume, { once: true });
@@ -1242,6 +1286,7 @@ export default function App() {
         }
       }, 10000);
     };
+    tryResumeRef.current = tryResume;
     const setupMediaSession = () => {
       const ctrl = roomSyncRef.current?.controllerRef.current;
       const rs = roomSyncRef.current;
@@ -1342,6 +1387,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('freeze' as unknown as string, onPageHide as EventListener);
       document.removeEventListener('resume' as unknown as string, onPageShow as EventListener);
+      tryResumeRef.current = null;
       cancelResumeRetries();
       clearGestureResume();
     };
