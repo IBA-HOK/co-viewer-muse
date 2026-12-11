@@ -1,4 +1,5 @@
 import type { Platform } from './types';
+import { decodeHtmlEntities, decodeXmlEntities } from './htmlEntities';
 
 const PROXIES: ((u: string) => string)[] = [
   (u) => `https://proxy.cors.sh/${u}`,
@@ -46,22 +47,6 @@ function firstFulfilled<T>(promises: Promise<T>[]): Promise<T> {
       );
     }
   });
-}
-
-function decodeHtmlEntities(s: string): string {
-  return s
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
-
-function decodeXmlEntities(s: string): string {
-  return decodeHtmlEntities(s)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
 const TITLE_CACHE = new Map<string, { time: number; title: string }>();
