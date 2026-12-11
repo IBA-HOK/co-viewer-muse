@@ -172,6 +172,23 @@ async function fetchYouTubeTitle(videoId: string, signal?: AbortSignal): Promise
   return null;
 }
 
+// Extract the niconico watch page title from raw HTML. Entity decoding happens
+// only on the extracted value so quotes inside og:title (e.g. `&quot;`) do not
+// terminate the content attribute match early.
+export function extractNicoWatchTitle(html: string): string | null {
+  const og = html.match(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+  if (og && og[1]) {
+    const title = decodeHtmlEntities(og[1].trim());
+    if (title) return title;
+  }
+  const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (t && t[1]) {
+    const title = decodeHtmlEntities(t[1].trim()).replace(/\s*-\s*ニコニコ動画\s*$/i, '').trim();
+    if (title) return title;
+  }
+  return null;
+}
+
 async function fetchNicoTitle(videoId: string, signal?: AbortSignal): Promise<string | null> {
   const cacheKey = `niconico:${videoId}`;
   const cached = getCached(cacheKey);
@@ -215,22 +232,10 @@ async function fetchNicoTitle(videoId: string, signal?: AbortSignal): Promise<st
   const watchUrl = `https://www.nicovideo.jp/watch/${videoId}`;
   try {
     const html = await fetchTextViaProxies(watchUrl, signal);
-    const decoded = html.replace(/&quot;/g, '"');
-    const og = decoded.match(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-    if (og && og[1]) {
-      const title = decodeHtmlEntities(og[1].trim());
-      if (title) {
-        setCached(cacheKey, title);
-        return title;
-      }
-    }
-    const t = decoded.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (t && t[1]) {
-      const title = decodeHtmlEntities(t[1].trim()).replace(/\s*-\s*ニコニコ動画\s*$/i, '').trim();
-      if (title) {
-        setCached(cacheKey, title);
-        return title;
-      }
+    const title = extractNicoWatchTitle(html);
+    if (title) {
+      setCached(cacheKey, title);
+      return title;
     }
   } catch {}
 
