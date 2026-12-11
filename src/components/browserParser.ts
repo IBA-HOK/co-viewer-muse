@@ -529,25 +529,30 @@ async function fetchYouTube(query: string, signal?: AbortSignal, page = 1): Prom
   }
 
   // Fallback 1: direct Invidious instances may be down or CORS-blocked.
-  // Retry through every proxy in parallel; take the first that returns
-  // usable results (mirrors the Nico PROXIES.map pattern and keeps the
-  // proxy[0]=429 / proxy[1]=200 case resilient, S1 RED).
+  // Race every instance/proxy combination in parallel; take the first that
+  // returns usable results. Trying only INVIDIOUS_INSTANCES[0] here would
+  // miss other instances that are still reachable through a proxy.
   try {
     const proxyControllers: AbortController[] = [];
-    const attempts2 = PROXIES.map((make) => {
-      const ctrl = raceSignal(signal, 5000);
-      proxyControllers.push(ctrl);
-      return fetch(make(`${INVIDIOUS_INSTANCES[0]}/api/v1/search?q=${q}&type=video&page=${page}`), { signal: ctrl.signal })
-        .then((res) => {
-          if (!res.ok) throw new Error('bad status');
-          return res.json();
-        })
-        .then((json) => {
-          const results = extractInvidiousResults(json);
-          if (results.length === 0) throw new Error('empty');
-          return results;
-        });
-    });
+    const attempts2: Promise<SearchResult[]>[] = [];
+    for (const inst of INVIDIOUS_INSTANCES) {
+      for (const make of PROXIES) {
+        const ctrl = raceSignal(signal, 5000);
+        proxyControllers.push(ctrl);
+        attempts2.push(
+          fetch(make(`${inst}/api/v1/search?q=${q}&type=video&page=${page}`), { signal: ctrl.signal })
+            .then((res) => {
+              if (!res.ok) throw new Error('bad status');
+              return res.json();
+            })
+            .then((json) => {
+              const results = extractInvidiousResults(json);
+              if (results.length === 0) throw new Error('empty');
+              return results;
+            })
+        );
+      }
+    }
     try {
       const results = await firstFulfilled(attempts2);
       setCached(query, page, results);

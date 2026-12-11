@@ -284,6 +284,37 @@ describe('S1 Happy YouTube proxy resilience', () => {
     }
   });
 
+  it('YouTube proxy fallback tries all instances: second instance succeeds when first is blocked', async () => {
+    const invJson = [
+      { type: 'video', videoId: 'secondInstanceVid', title: 'Second instance', viewCount: 2, published: 789 },
+    ];
+    const requested: string[] = [];
+    const fetchMock = vi.fn(async (url: string): Promise<Response> => {
+      const u = String(url);
+      requested.push(u);
+      const isProxy = u.includes('proxy.cors.sh') || u.includes('allorigins') || u.includes('cors.eu.org');
+      if (u.includes('youtube.com/results')) {
+        return mockTextResponse('<html><body>scrape should not run</body></html>', true, 200);
+      }
+      if (!isProxy) throw new Error('direct fail');
+      if (u.includes('flokinet.to')) {
+        return mockJsonResponse([], false, 500);
+      }
+      if (u.includes('nerdvpn.de') && u.includes('proxy.cors.sh')) {
+        return mockJsonResponse(invJson, true, 200);
+      }
+      return mockJsonResponse([], false, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const out = await fetchSearchResults('youtube', 's1-proxy-all-instances-q-' + Date.now());
+    expect(out.ok).toBe(true);
+    if (out.ok) {
+      expect(out.results[0].id).toBe('secondInstanceVid');
+    }
+    expect(requested.some((u) => u.includes('youtube.com/results'))).toBe(false);
+  });
+
   it('YouTube direct multi-instance race: second instance succeeds when first times out', async () => {
     const invJson = [
       { type: 'video', videoId: '9bZkp7q19f0', title: 'PSY', viewCount: 5, published: 456 },
