@@ -896,12 +896,17 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     }
     const currentTime = controller.getCurrentTime();
     const isPlaying = controller.getIsPlaying();
+    // Niconico/local-file controllers freeze `getCurrentTime()` while
+    // rebuffering. Still publish the playing state (issue #76), but mark the
+    // sample so guests do not rewind to this stale position.
+    const buffering = controller.isBuffering?.() === true;
     broadcast({
       type: 'SYNC_PING',
       currentTime,
       isPlaying,
       sentAt: Date.now(),
       ...(media ? { platform: media.platform, videoId: media.videoId } : {}),
+      ...(buffering ? { buffering: true } : {}),
       senderId: myId ?? '',
     });
   }, [broadcast, myId, resolveCurrentMedia]);
@@ -1216,6 +1221,12 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           markRoomStateReceived();
           isPlayingRef.current = msg.isPlaying;
           if (driveModeRef.current && !isHost) break;
+          if (!isHost && msg.buffering === true) {
+            // The host is rebuffering and its position is frozen: keep the
+            // playing state in sync but do not chase the stale position.
+            setPlayingState(msg.isPlaying);
+            break;
+          }
           const pingAt = Date.now();
           if (!isHost && msg.senderId !== myId) {
             // A host position jump (user seek) must be followed even while the

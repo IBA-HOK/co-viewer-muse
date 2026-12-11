@@ -185,6 +185,13 @@ export type SyncMessage =
        */
       platform?: Platform;
       videoId?: string;
+      /**
+       * The host controller is rebuffering/loading, so `currentTime` is a
+       * frozen stale sample. Guests keep following `isPlaying` but skip drift
+       * correction until a ping without this flag arrives. Optional for
+       * backward compatibility.
+       */
+      buffering?: boolean;
       senderId: string;
     }
   | { type: 'ROLE_UPDATE'; targetPeerId: string; role: Role; senderId: string }
@@ -422,7 +429,9 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
         typeof value.isPlaying === 'boolean' &&
         (value.sentAt === undefined || isFiniteNumber(value.sentAt)) &&
         (value.platform === undefined || isPlatform(value.platform)) &&
-        (value.videoId === undefined || typeof value.videoId === 'string')
+        (value.videoId === undefined || typeof value.videoId === 'string') &&
+        (value.buffering === undefined ||
+          typeof value.buffering === 'boolean')
       );
     case 'ROLE_UPDATE':
       return (

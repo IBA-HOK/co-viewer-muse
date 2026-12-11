@@ -57,7 +57,12 @@ function snapshot(currentTime = 0): SyncMessage {
   };
 }
 
-function ping(currentTime: number, isPlaying = true, sentAt?: number): SyncMessage {
+function ping(
+  currentTime: number,
+  isPlaying = true,
+  sentAt?: number,
+  buffering?: boolean
+): SyncMessage {
   return {
     type: 'SYNC_PING',
     currentTime,
@@ -68,6 +73,7 @@ function ping(currentTime: number, isPlaying = true, sentAt?: number): SyncMessa
     // host position; pass an explicit value with a different gap to simulate a
     // deliberate seek.
     sentAt: sentAt ?? Math.round(1_000_000 + currentTime * 1000),
+    ...(buffering === undefined ? {} : { buffering }),
     senderId: 'host-1',
   };
 }
@@ -136,6 +142,30 @@ describe('useRoomSync · low-performance guest fallback', () => {
     });
     expect(controller.seekTo).toHaveBeenCalledTimes(2);
     expect(controller.seekTo).toHaveBeenLastCalledWith(16);
+  });
+
+  it('does not rewind a guest while the host reports it is rebuffering', () => {
+    const { result } = mountGuest();
+    const controller = makeController(0);
+    joinWithSnapshot(result, controller);
+    act(() => {
+      vi.advanceTimersByTime(7_000);
+    });
+    controller.state.time = 30;
+
+    act(() => {
+      result.current.handleIncoming(ping(10, true, undefined, true), 'host-1');
+    });
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.pause).not.toHaveBeenCalled();
+    expect(result.current.isPlaying).toBe(true);
+
+    // The host has recovered: its fresh position is authoritative again.
+    act(() => {
+      result.current.handleIncoming(ping(35, true, undefined, false), 'host-1');
+    });
+    expect(controller.seekTo).toHaveBeenCalledTimes(2);
+    expect(controller.seekTo).toHaveBeenLastCalledWith(35);
   });
 
   it('widens the tolerance for a device whose seek needed 8s to recover', () => {

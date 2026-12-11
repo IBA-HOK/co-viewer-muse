@@ -60,6 +60,20 @@ const VALID_MESSAGES: SyncMessage[] = [
     senderId: 'peer-1',
   },
   {
+    type: 'SYNC_PING',
+    currentTime: 6,
+    isPlaying: true,
+    buffering: true,
+    senderId: 'peer-1',
+  },
+  {
+    type: 'SYNC_PING',
+    currentTime: 7,
+    isPlaying: true,
+    buffering: false,
+    senderId: 'peer-1',
+  },
+  {
     type: 'ROLE_UPDATE',
     targetPeerId: 'guest-1',
     role: 'Controller',
@@ -171,6 +185,16 @@ describe('isValidSyncMessage', () => {
     [
       'SYNC_PING with a string sentAt',
       { type: 'SYNC_PING', currentTime: 1, isPlaying: true, sentAt: 'now', senderId: 'peer-1' },
+    ],
+    [
+      'SYNC_PING with a non-boolean buffering',
+      {
+        type: 'SYNC_PING',
+        currentTime: 1,
+        isPlaying: true,
+        buffering: 'yes',
+        senderId: 'peer-1',
+      },
     ],
     [
       'PARTICIPANTS with a non-array payload',

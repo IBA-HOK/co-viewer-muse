@@ -104,6 +104,27 @@ describe('useRoomSync · SYNC_PING emit gate', () => {
     });
   });
 
+  it('marks the ping as buffering while the host controller rebuffers', () => {
+    const controller: PlayerController = {
+      ...makeController(true),
+      isBuffering: vi.fn(() => true),
+    };
+    const { broadcast } = mountHost(controller, () => true);
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+
+    const pings = syncPings(broadcast);
+    expect(pings).toHaveLength(1);
+    expect(pings[0]).toMatchObject({
+      type: 'SYNC_PING',
+      currentTime: 12,
+      isPlaying: true,
+      buffering: true,
+    });
+  });
+
   it('stops sending once the gate turns false and resumes when it turns true', () => {
     let gate = true;
     const controller = makeController(true);
@@ -264,7 +285,11 @@ describe('useRoomSync · SYNC_PING with the Niconico player buffering', () => {
 
     const pings = syncPings(broadcast);
     expect(pings).toHaveLength(1);
-    expect(pings[0]).toMatchObject({ type: 'SYNC_PING', isPlaying: true });
+    expect(pings[0]).toMatchObject({
+      type: 'SYNC_PING',
+      isPlaying: true,
+      buffering: true,
+    });
   });
 });
 
