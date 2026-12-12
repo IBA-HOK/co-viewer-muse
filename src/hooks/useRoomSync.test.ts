@@ -868,6 +868,89 @@ describe('useRoomSync · STATE_SNAPSHOT before the controller is ready', () => {
     expect(controller.play).not.toHaveBeenCalled();
     expect(controller.pause).not.toHaveBeenCalled();
   });
+
+  it('keeps snapshots pending while the published controller is not ready and applies only the latest', () => {
+    const result = mountGuestWithoutController();
+    const controller: PlayerController = {
+      ...makeController(),
+      isPositionReady: vi.fn(() => false),
+    };
+
+    act(() => {
+      result.current.controllerRef.current = controller;
+      result.current.handleIncoming(snapshot(true), 'host-1');
+    });
+
+    expect(controller.loadMedia).not.toHaveBeenCalled();
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'STATE_SNAPSHOT',
+          platform: 'youtube',
+          videoId: 'abc123def45',
+          currentTime: 70,
+          isPlaying: false,
+          queue: QUEUE,
+          currentId: QUEUE[0].id,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(controller.play).not.toHaveBeenCalled();
+    expect(controller.pause).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.onControllerReady();
+      result.current.onControllerReady();
+    });
+
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(70);
+    expect(controller.pause).toHaveBeenCalledTimes(1);
+    expect(controller.play).not.toHaveBeenCalled();
+  });
+
+  it('applies snapshots immediately once the controller has reported ready', () => {
+    const result = mountGuestWithoutController();
+    const controller: PlayerController = {
+      ...makeController(),
+      isPositionReady: vi.fn(() => false),
+    };
+
+    act(() => {
+      result.current.controllerRef.current = controller;
+      result.current.onControllerReady();
+      result.current.handleIncoming(snapshot(true), 'host-1');
+    });
+
+    expect(controller.loadMedia).toHaveBeenCalledWith('abc123def45');
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(42);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
+
+  it('applies snapshots immediately for a controller without isPositionReady', () => {
+    const controller = makeController();
+    const result = mountGuest(controller);
+
+    act(() => {
+      result.current.handleIncoming(snapshot(true), 'host-1');
+    });
+
+    expect(controller.loadMedia).toHaveBeenCalledWith('abc123def45');
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).toHaveBeenCalledWith(42);
+    expect(controller.play).toHaveBeenCalledTimes(1);
+    expect(controller.pause).not.toHaveBeenCalled();
+  });
 });
 
 describe('useRoomSync · myId changes on transport switch', () => {

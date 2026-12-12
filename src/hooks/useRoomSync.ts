@@ -241,8 +241,16 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const controllerRef = useRef<PlayerController | null>(null);
   /**
+   * Whether the controller exposed through `controllerRef` has reported that it
+   * can accept commands. A controller is published by Player before its player
+   * is ready, where load/seek are no-ops, so a snapshot must stay pending until
+   * `onControllerReady` even though `controllerRef.current` is non-null.
+   */
+  const controllerReadyRef = useRef(false);
+  /**
    * STATE_SNAPSHOT that could not be applied because the player controller was
-   * not mounted yet. It is consumed exactly once by `onControllerReady`.
+   * not mounted or not ready yet. It is consumed exactly once by
+   * `onControllerReady`.
    */
   const pendingSnapshotRef = useRef<{
     videoId: string;
@@ -1540,11 +1548,19 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           }
           resetDriftGuard(true);
           const controller = controllerRef.current;
-          if (!controller) {
+          if (
+            !controller ||
+            (!controllerReadyRef.current &&
+              controller.isPositionReady?.() === false)
+          ) {
             // Player mounts only after `currentMedia` is set, so the first
-            // snapshot after JOIN arrives before a controller exists. Keep the
-            // position/state and replay it once the player is ready; otherwise
-            // the guest would start at 0 until the next SYNC_PING.
+            // snapshot after JOIN arrives before a controller exists. A
+            // controller may also be published before its player is ready, in
+            // which case load/seek are no-ops. Keep the latest position/state
+            // and replay it once the player reports ready; otherwise the guest
+            // would start at 0 until the next SYNC_PING. Controllers without
+            // `isPositionReady` (lightweight/legacy) apply immediately as
+            // before.
             pendingSnapshotRef.current = {
               videoId: msg.videoId,
               currentTime: msg.currentTime,
@@ -2273,6 +2289,9 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
    * cleared before applying, so repeated ready notifications are no-ops.
    */
   const onControllerReady = useCallback(() => {
+    // From now on snapshots are applied immediately even if `isPositionReady`
+    // briefly reports false: the controller has accepted commands once.
+    controllerReadyRef.current = true;
     const pending = pendingSnapshotRef.current;
     const controller = controllerRef.current;
     if (!pending || !controller) return;
