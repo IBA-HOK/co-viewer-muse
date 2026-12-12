@@ -56,6 +56,35 @@ describe('parseMediaInput URLs', () => {
   });
 });
 
+describe('parseMediaInput Niconico ID boundaries', () => {
+  it('rejects Niconico URLs whose ID is followed by an ID character', () => {
+    expect(parseMediaInput('https://www.nicovideo.jp/watch/sm9extra')).toBeNull();
+    expect(parseMediaInput('https://nico.ms/sm9extra')).toBeNull();
+    expect(
+      parseMediaInput('https://embed.nicovideo.jp/watch/nm123extra')
+    ).toBeNull();
+  });
+
+  it('still parses valid Niconico URLs with ID followed by a URL delimiter', () => {
+    expect(
+      parseMediaInput('https://www.nicovideo.jp/watch/sm123456789?from=0')
+    ).toEqual({ platform: 'niconico', videoId: 'sm123456789' });
+    expect(parseMediaInput('https://nico.ms/sm9')).toEqual({
+      platform: 'niconico',
+      videoId: 'sm9',
+    });
+    expect(
+      parseMediaInput('https://embed.nicovideo.jp/watch/nm123#t=10')
+    ).toEqual({ platform: 'niconico', videoId: 'nm123' });
+    expect(
+      parseMediaInput('https://www.nicovideo.jp/watch/sm123456789&t=10')
+    ).toEqual({ platform: 'niconico', videoId: 'sm123456789' });
+    expect(
+      parseMediaInput('https://www.nicovideo.jp/watch/sm123456789/')
+    ).toEqual({ platform: 'niconico', videoId: 'sm123456789' });
+  });
+});
+
 describe('parseMediaInput YouTube ID boundaries', () => {
   it('rejects YouTube URLs whose ID is longer than 11 characters', () => {
     expect(

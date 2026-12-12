@@ -610,7 +610,7 @@ export function parseMediaInput(raw: string): ParsedMedia | null {
 
   // Niconico
   const nicoMatch = s.match(
-    /(?:nicovideo\.jp\/watch\/|embed\.nicovideo\.jp\/watch\/|nico\.ms\/(?:watch\/)?)([a-z]{2}[0-9]+)/
+    /(?:nicovideo\.jp\/watch\/|embed\.nicovideo\.jp\/watch\/|nico\.ms\/(?:watch\/)?)([a-z]{2}[0-9]+)(?![A-Za-z0-9])/
   );
   if (nicoMatch) return { platform: 'niconico', videoId: nicoMatch[1] };
 
