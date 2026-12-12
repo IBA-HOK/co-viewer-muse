@@ -1442,6 +1442,18 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
               currentId: currentIdRef.current,
               senderId,
             });
+          } else {
+            // A guest that reconnects without unmounting keeps its previous
+            // queue/currentId. The host may have removed the last item while it
+            // was away, so always overwrite that stale state, even with an
+            // empty queue and a null currentId.
+            sendTo(fromPeerId, {
+              type: 'QUEUE_UPDATE',
+              queue: queueRef.current,
+              currentId: currentIdRef.current,
+              currentTime: 0,
+              senderId,
+            });
           }
           break;
         }

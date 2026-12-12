@@ -1243,7 +1243,12 @@ describe('useRoomSync · REQUEST_STATE reconnect recovery', () => {
       'peer-b',
     ]);
     expect(messages.some((m) => m.type === 'STATE_SNAPSHOT')).toBe(false);
-    expect(messages.some((m) => m.type === 'QUEUE_UPDATE')).toBe(false);
+    const queueMsg = messages.find((m) => m.type === 'QUEUE_UPDATE');
+    expect(queueMsg?.type).toBe('QUEUE_UPDATE');
+    if (queueMsg?.type !== 'QUEUE_UPDATE') throw new Error('unreachable');
+    expect(queueMsg.queue).toEqual([]);
+    expect(queueMsg.currentId).toBeNull();
+    expect(queueMsg.currentTime).toBe(0);
     expect(broadcast).not.toHaveBeenCalled();
   });
 
@@ -1346,7 +1351,61 @@ describe('useRoomSync · REQUEST_STATE reconnect recovery', () => {
     const messages = messagesTo(sendTo, 'guest-1');
     expect(messages.some((m) => m.type === 'PARTICIPANTS')).toBe(true);
     expect(messages.some((m) => m.type === 'STATE_SNAPSHOT')).toBe(true);
+    expect(messages.some((m) => m.type === 'QUEUE_UPDATE')).toBe(false);
     expect(sendTo.mock.calls.every((call) => call[0] === 'guest-1')).toBe(true);
+  });
+
+  it('overwrites stale guest state when the host no longer has current media', () => {
+    const { result: host, sendTo } = mountHost(makeController());
+    act(() => {
+      host.current.onGuestJoined('guest-1', 'Guest');
+    });
+    seedQueue(host, ['abc123def45']);
+
+    const guestController = makeController();
+    const guest = mountGuest(guestController);
+    act(() => {
+      guest.current.handleIncoming(snapshot(false), 'host-1');
+    });
+    expect(guest.current.queue).toHaveLength(1);
+    expect(guest.current.currentId).toBe(QUEUE[0].id);
+
+    act(() => {
+      host.current.removeFromQueue(QUEUE[0].id);
+    });
+    expect(host.current.queue).toEqual([]);
+    expect(host.current.currentId).toBeNull();
+
+    sendTo.mockClear();
+    act(() => {
+      host.current.handleIncoming(
+        { type: 'REQUEST_STATE', senderId: 'guest-1' },
+        'guest-1'
+      );
+    });
+
+    const messages = messagesTo(sendTo, 'guest-1');
+    expect(messages.some((m) => m.type === 'STATE_SNAPSHOT')).toBe(false);
+    const queueMsg = messages.find((m) => m.type === 'QUEUE_UPDATE');
+    expect(queueMsg?.type).toBe('QUEUE_UPDATE');
+    if (queueMsg?.type !== 'QUEUE_UPDATE') throw new Error('unreachable');
+    expect(queueMsg.queue).toEqual([]);
+    expect(queueMsg.currentId).toBeNull();
+    expect(queueMsg.currentTime).toBe(0);
+
+    vi.mocked(guestController.pause).mockClear();
+    vi.mocked(guestController.play).mockClear();
+    act(() => {
+      for (const message of messages) {
+        guest.current.handleIncoming(message, 'host-1');
+      }
+    });
+
+    expect(guest.current.queue).toEqual([]);
+    expect(guest.current.currentId).toBeNull();
+    expect(guest.current.isPlaying).toBe(false);
+    expect(guestController.pause).toHaveBeenCalledTimes(1);
+    expect(guestController.play).not.toHaveBeenCalled();
   });
 
   it('rejects a request whose claimed sender differs from the transport peer', () => {
