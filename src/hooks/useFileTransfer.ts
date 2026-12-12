@@ -976,10 +976,13 @@ export function useFileTransfer(
                 (entry) =>
                   entry.videoId === data.videoId &&
                   entry.rendition === 'preview' &&
-                  !entry.cancelled
+                  !entry.cancelled &&
+                  entry.streaming !== null
               );
-            // A full offer only defers to an actually playing/receiving
-            // preview. When the preview was skipped or failed, stream the full
+            // A full offer only defers to a preview that is actually streaming
+            // (or already kept for playback). When the preview was skipped
+            // because MSE/WebM is unsupported, or failed/cancelled, its offer
+            // may still be registered while its bytes arrive; stream the full
             // file instead of waiting for every byte.
             const canStream =
               !isPrefetch &&

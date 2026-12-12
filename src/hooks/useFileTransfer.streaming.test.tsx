@@ -374,6 +374,76 @@ describe('useFileTransfer MSE streaming', () => {
     act(() => guest.unmount());
   }, 15000);
 
+  it('streams a previewFirst full offer after an unsupported preview was skipped', async () => {
+    const { file, meta, chunks } = await makeLocalFile();
+    const previewFile = new File([new Uint8Array(2000)], 'stream.preview.avi', {
+      type: 'video/x-msvideo',
+    });
+    const previewMeta: LocalMediaMeta = {
+      fileName: previewFile.name,
+      sizeBytes: previewFile.size,
+      durationSec: 42,
+      mimeType: previewFile.type,
+      integrity: await computeLocalMediaIntegrity(previewFile),
+    };
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const onStreamingEnded = vi.fn();
+    const guest = renderGuest(
+      channels.guest,
+      'local-abcdefgh',
+      onFileReceived,
+      onStreamingReady,
+      onStreamingEnded
+    );
+
+    act(() => channels.host.open());
+    // The preview MIME type cannot be streamed with MSE, so this offer stays
+    // registered without a MediaSource while its bytes arrive.
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 15,
+        videoId: 'local-abcdefgh',
+        meta: previewMeta,
+        totalBytes: previewFile.size,
+        integrity: previewMeta.integrity,
+        purpose: 'playback',
+        rendition: 'preview',
+      });
+    });
+    expect(FakeMediaSource.instances).toHaveLength(0);
+
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 16,
+        videoId: 'local-abcdefgh',
+        meta,
+        totalBytes: file.size,
+        integrity: meta.integrity,
+        purpose: 'playback',
+        rendition: 'full',
+        previewFirst: true,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+
+    act(() => {
+      channels.host.send('guest-1', encodeChunkFrame(16, 0, chunks[0]));
+    });
+    await waitFor(() => {
+      expect(onStreamingReady).toHaveBeenCalledTimes(1);
+    });
+    expect(FakeMediaSource.instances).toHaveLength(1);
+    expect(onStreamingReady.mock.calls[0][0]).toBe('local-abcdefgh');
+
+    act(() => guest.unmount());
+  }, 15000);
+
   it('continues the transfer when an append fails and falls back to the Blob path', async () => {
     const { file, meta, chunks } = await makeLocalFile();
     const channels = createChannelPair();
