@@ -406,6 +406,72 @@ describe('useFileTransfer two-stage preview (#83)', () => {
     act(() => guest.unmount());
   }, 15000);
 
+  it('does not open a second MediaSource for a full previewFirst offer while the preview is incoming', async () => {
+    const full = await makeFile('full.mp4', 400_000);
+    const preview = await makeFile('full.240p.webm', 40_000, 'video/webm');
+    const channels = createChannelPair();
+    const onFileReceived = vi.fn();
+    const onStreamingReady = vi.fn();
+    const onStreamingEnded = vi.fn();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-aaaaaaaa',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived,
+        onStreamingReady,
+        onStreamingEnded,
+        maxBytes: 8 * 1024 * 1024,
+      })
+    );
+
+    act(() => channels.connect());
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 31,
+        videoId: 'local-aaaaaaaa',
+        meta: preview.meta,
+        totalBytes: preview.file.size,
+        integrity: preview.meta.integrity,
+        purpose: 'playback',
+        rendition: 'preview',
+      });
+    });
+    await waitFor(() => {
+      expect(FakeMediaSource.instances).toHaveLength(1);
+    });
+
+    // The preview transfer is still receiving (no FILE_END yet), so the full
+    // offer must not start a competing MSE stream.
+    act(() => {
+      channels.host.send('guest-1', {
+        type: 'FILE_OFFER',
+        transferId: 32,
+        videoId: 'local-aaaaaaaa',
+        meta: full.meta,
+        totalBytes: full.file.size,
+        integrity: full.meta.integrity,
+        purpose: 'playback',
+        rendition: 'full',
+        previewFirst: true,
+      });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    expect(FakeMediaSource.instances).toHaveLength(1);
+    expect(onStreamingReady).not.toHaveBeenCalled();
+
+    act(() => guest.unmount());
+  }, 15000);
+
   it('falls back to the #81 full-file MSE path when WebCodecs is unavailable', async () => {
     const full = await makeFile('full.mp4', 80_000);
     const current: CurrentLocalFile = {

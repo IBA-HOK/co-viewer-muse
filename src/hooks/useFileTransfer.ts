@@ -970,12 +970,22 @@ export function useFileTransfer(
               streamingAnnounced: false,
               streamingReady: false,
             };
-            const isPreviewPlaying = keptPreviewRef.current.has(data.videoId);
+            const hasActivePreview =
+              keptPreviewRef.current.has(data.videoId) ||
+              [...incomingRef.current.values()].some(
+                (entry) =>
+                  entry.videoId === data.videoId &&
+                  entry.rendition === 'preview' &&
+                  !entry.cancelled
+              );
+            // A full offer only defers to an actually playing/receiving
+            // preview. When the preview was skipped or failed, stream the full
+            // file instead of waiting for every byte.
             const canStream =
               !isPrefetch &&
               (!canResume || receivedBytes === 0) &&
               isStreamingSupported(data.meta.mimeType) &&
-              (isPreview || (!previewFirst && !isPreviewPlaying));
+              (isPreview || !hasActivePreview);
             incomingRef.current.set(data.transferId, incoming);
             if (canStream) {
               let receiver: MediaStreamReceiver | null = null;
