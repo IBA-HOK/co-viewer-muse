@@ -19,6 +19,7 @@ import mqtt from 'mqtt';
 import { useMqttTransport } from './mqtt';
 import { useRoomSync } from '../hooks/useRoomSync';
 import type { QueueItem, SyncMessage } from '../types';
+import { MAX_SYNC_DISPLAY_NAME_LENGTH, MAX_SYNC_PEER_ID_LENGTH } from '../types';
 
 function getMockClient() {
   const connectMock = vi.mocked(mqtt.connect);
@@ -735,6 +736,170 @@ describe('useMqttTransport', () => {
     expect(presenceCalls).toHaveLength(1);
     const [, presencePayload] = presenceCalls[0] as [string, string];
     expect(JSON.parse(presencePayload).online).toBe(false);
+  });
+});
+
+describe('MQTT presence validation', () => {
+  function useHostHarness({
+    onGuestConnected,
+    onGuestDisconnected,
+  }: {
+    onGuestConnected: ReturnType<typeof vi.fn>;
+    onGuestDisconnected: ReturnType<typeof vi.fn>;
+  }) {
+    const roomSyncRef = { current: null as ReturnType<typeof useRoomSync> | null };
+    const transport = useMqttTransport({
+      roomIdFromUrl: null,
+      displayName: 'Host',
+      onMessage: (msg, fromPeerId) => roomSyncRef.current?.handleIncoming(msg, fromPeerId),
+      onGuestConnected: (peerId, name) => {
+        onGuestConnected(peerId, name);
+        roomSyncRef.current?.onGuestJoined(peerId, name);
+      },
+      onGuestDisconnected: (peerId) => {
+        onGuestDisconnected(peerId);
+        roomSyncRef.current?.onGuestLeft(peerId);
+      },
+      onHostDisconnected: vi.fn(),
+      onConnected: vi.fn(),
+    });
+    const roomSync = useRoomSync({
+      isHost: transport.isHost,
+      myId: transport.myId,
+      connected: transport.connected,
+      myName: 'Host',
+      broadcast: transport.broadcast,
+      sendTo: transport.sendTo,
+      relayGuestCommands: false,
+    });
+    roomSyncRef.current = roomSync;
+    return { transport, roomSync };
+  }
+
+  function publishedParticipantMessages(client: ReturnType<typeof getMockClient>, roomId: string) {
+    return client.publish.mock.calls
+      .filter(([topic]: [string]) => topic === `co-viewer/${roomId}/sync`)
+      .map(([, payload]: [string, string]) => JSON.parse(payload) as SyncMessage)
+      .filter((msg) => msg.type === 'PARTICIPANTS');
+  }
+
+  it('drops empty, whitespace-only, and overlong peer ids without adding a guest', () => {
+    const onGuestConnected = vi.fn();
+    const onGuestDisconnected = vi.fn();
+    const { result } = renderHook(() =>
+      useHostHarness({ onGuestConnected, onGuestDisconnected })
+    );
+    const client = getMockClient();
+    const handler = getOnHandler(client, 'message');
+    const roomId = result.current.transport.roomId as string;
+    const presenceTopic = `co-viewer/${roomId}/presence`;
+
+    client.publish.mockClear();
+
+    act(() => {
+      for (const peerId of ['', '   ', 'x'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1)]) {
+        handler?.(presenceTopic, Buffer.from(JSON.stringify({ peerId, name: 'Mallory', online: true })));
+      }
+    });
+
+    expect(onGuestConnected).not.toHaveBeenCalled();
+    expect(result.current.roomSync.participants.some((p) => !p.isHost)).toBe(false);
+    expect(publishedParticipantMessages(client, roomId)).toHaveLength(0);
+  });
+
+  it('accepts a valid online presence once and adds the guest', () => {
+    const onGuestConnected = vi.fn();
+    const onGuestDisconnected = vi.fn();
+    const { result } = renderHook(() =>
+      useHostHarness({ onGuestConnected, onGuestDisconnected })
+    );
+    const client = getMockClient();
+    const handler = getOnHandler(client, 'message');
+    const roomId = result.current.transport.roomId as string;
+    const presenceTopic = `co-viewer/${roomId}/presence`;
+
+    client.publish.mockClear();
+
+    act(() => {
+      handler?.(presenceTopic, Buffer.from(JSON.stringify({ peerId: 'guest-1', name: 'Alice', online: true })));
+    });
+
+    expect(onGuestConnected).toHaveBeenCalledTimes(1);
+    expect(onGuestConnected).toHaveBeenCalledWith('guest-1', 'Alice');
+    expect(result.current.roomSync.participants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ peerId: 'guest-1', name: 'Alice', isHost: false }),
+      ])
+    );
+    expect(publishedParticipantMessages(client, roomId)).toHaveLength(1);
+  });
+
+  it('rejects an overlong display name without retaining it', () => {
+    const onGuestConnected = vi.fn();
+    const onGuestDisconnected = vi.fn();
+    const { result } = renderHook(() =>
+      useHostHarness({ onGuestConnected, onGuestDisconnected })
+    );
+    const client = getMockClient();
+    const handler = getOnHandler(client, 'message');
+    const roomId = result.current.transport.roomId as string;
+    const presenceTopic = `co-viewer/${roomId}/presence`;
+    const longName = 'x'.repeat(MAX_SYNC_DISPLAY_NAME_LENGTH + 1);
+
+    client.publish.mockClear();
+
+    act(() => {
+      handler?.(
+        presenceTopic,
+        Buffer.from(JSON.stringify({ peerId: 'guest-1', name: longName, online: true }))
+      );
+    });
+
+    expect(onGuestConnected).not.toHaveBeenCalled();
+    expect(result.current.roomSync.participants.some((p) => p.name === longName)).toBe(false);
+    expect(publishedParticipantMessages(client, roomId)).toHaveLength(0);
+  });
+
+  it('ignores invalid offline presence without removing an existing guest', () => {
+    const onGuestConnected = vi.fn();
+    const onGuestDisconnected = vi.fn();
+    const { result } = renderHook(() =>
+      useHostHarness({ onGuestConnected, onGuestDisconnected })
+    );
+    const client = getMockClient();
+    const handler = getOnHandler(client, 'message');
+    const roomId = result.current.transport.roomId as string;
+    const presenceTopic = `co-viewer/${roomId}/presence`;
+
+    act(() => {
+      handler?.(
+        presenceTopic,
+        Buffer.from(JSON.stringify({ peerId: 'guest-1', name: 'Alice', online: true }))
+      );
+    });
+
+    client.publish.mockClear();
+
+    act(() => {
+      handler?.(presenceTopic, Buffer.from(JSON.stringify({ peerId: '', online: false })));
+      handler?.(presenceTopic, Buffer.from(JSON.stringify({ peerId: '   ', online: false })));
+      handler?.(
+        presenceTopic,
+        Buffer.from(
+          JSON.stringify({
+            peerId: 'guest-1',
+            name: 'x'.repeat(MAX_SYNC_DISPLAY_NAME_LENGTH + 1),
+            online: false,
+          })
+        )
+      );
+    });
+
+    expect(onGuestDisconnected).not.toHaveBeenCalled();
+    expect(result.current.roomSync.participants).toEqual(
+      expect.arrayContaining([expect.objectContaining({ peerId: 'guest-1', name: 'Alice' })])
+    );
+    expect(publishedParticipantMessages(client, roomId)).toHaveLength(0);
   });
 });
 

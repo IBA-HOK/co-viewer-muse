@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import mqtt, { type MqttClient } from 'mqtt';
-import { isValidSyncMessage, type SyncMessage } from '../types';
+import {
+  MAX_SYNC_DISPLAY_NAME_LENGTH,
+  MAX_SYNC_PEER_ID_LENGTH,
+  isValidSyncMessage,
+  type SyncMessage,
+} from '../types';
 import type { Transport, TransportOptions } from './types';
 import { getMqttBrokerUrl } from './types';
 
@@ -50,7 +55,11 @@ function isPresenceMessage(value: unknown): value is PresenceMessage {
   const candidate = value as { peerId?: unknown; name?: unknown; online?: unknown };
   return (
     typeof candidate.peerId === 'string' &&
-    (candidate.name === undefined || typeof candidate.name === 'string') &&
+    candidate.peerId.trim().length > 0 &&
+    candidate.peerId.length <= MAX_SYNC_PEER_ID_LENGTH &&
+    (candidate.name === undefined ||
+      (typeof candidate.name === 'string' &&
+        candidate.name.length <= MAX_SYNC_DISPLAY_NAME_LENGTH)) &&
     typeof candidate.online === 'boolean'
   );
 }
