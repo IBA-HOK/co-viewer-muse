@@ -289,8 +289,23 @@ export function useMqttTransport(opts: TransportOptions): Transport {
       } catch {
         /* noop */
       }
+      // The host owns the retained room state. Clear it on every host-side
+      // teardown (enabled=false, MQTT fallback, unmount) so the public broker
+      // does not keep exposing the queue, media metadata, or file names.
+      // Guests must never delete the host's state.
+      const clearState = isHostRef.current;
+      if (clearState) {
+        try {
+          client.publish(stateTopic(rid), '', { qos: 1, retain: true });
+        } catch {
+          /* noop */
+        }
+      }
       try {
-        client.end(true);
+        // Let mqtt.js flush queued QoS1 packets (presence offline and the
+        // retained-state deletion) before closing. If the client is already
+        // disconnected there is nothing to flush, so close immediately.
+        client.end(clearState && client.connected === true ? false : true);
       } catch {
         /* noop */
       }

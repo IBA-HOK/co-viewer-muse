@@ -113,6 +113,22 @@ describe('useMqttTransport', () => {
     expect(presenceCalls).toHaveLength(1);
     const [, presencePayload] = presenceCalls[0] as [string, string];
     expect(JSON.parse(presencePayload)).toEqual({ peerId: result.current.myId, online: false });
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${result.current.roomId}/state`
+    );
+    expect(stateCalls).toHaveLength(1);
+    const [, statePayload, stateOpts] = stateCalls[0] as [
+      string,
+      string,
+      { qos: number; retain: boolean },
+    ];
+    expect(statePayload).toBe('');
+    expect(stateOpts).toMatchObject({ qos: 1, retain: true });
+    const stateCallIndex = client.publish.mock.calls.indexOf(stateCalls[0]);
+    expect(client.publish.mock.invocationCallOrder[stateCallIndex]).toBeLessThan(
+      client.end.mock.invocationCallOrder[0]
+    );
     expect(client.end).toHaveBeenCalledWith(true);
 
     client.publish.mockClear();
@@ -645,6 +661,80 @@ describe('useMqttTransport', () => {
     expect(client.publish.mock.invocationCallOrder[0]).toBeLessThan(
       client.end.mock.invocationCallOrder[0]
     );
+  });
+
+  it('host clears the retained state before ending the client on unmount', () => {
+    const { result, unmount } = renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: null,
+        displayName: 'Host',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const roomId = result.current.roomId as string;
+    const myId = result.current.myId as string;
+    const client = getMockClient();
+
+    unmount();
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${roomId}/state`
+    );
+    expect(stateCalls).toHaveLength(1);
+    const [, statePayload, stateOpts] = stateCalls[0] as [
+      string,
+      string,
+      { qos: number; retain: boolean },
+    ];
+    expect(statePayload).toBe('');
+    expect(stateOpts).toMatchObject({ qos: 1, retain: true });
+
+    const stateCallIndex = client.publish.mock.calls.indexOf(stateCalls[0]);
+    expect(client.publish.mock.invocationCallOrder[stateCallIndex]).toBeLessThan(
+      client.end.mock.invocationCallOrder[0]
+    );
+
+    const presenceCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${roomId}/presence`
+    );
+    expect(presenceCalls).toHaveLength(1);
+    const [, presencePayload] = presenceCalls[0] as [string, string];
+    expect(JSON.parse(presencePayload)).toEqual({ peerId: myId, online: false });
+  });
+
+  it('guest unmount does not clear the host retained state', () => {
+    const { unmount } = renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: 'host-room',
+        displayName: 'Guest',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const client = getMockClient();
+
+    unmount();
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === 'co-viewer/host-room/state'
+    );
+    expect(stateCalls).toHaveLength(0);
+
+    const presenceCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === 'co-viewer/host-room/presence'
+    );
+    expect(presenceCalls).toHaveLength(1);
+    const [, presencePayload] = presenceCalls[0] as [string, string];
+    expect(JSON.parse(presencePayload).online).toBe(false);
   });
 });
 
