@@ -834,6 +834,162 @@ describe('useFileTransfer', () => {
     act(() => guest.unmount());
   });
 
+  it('cancels a retry waiting for FILE_OFFER and rejects the late offer', async () => {
+    const { file, meta } = await makeLocalFile();
+    const channels = createChannelPair();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const offer = (transferId: number) => ({
+      type: 'FILE_OFFER',
+      transferId,
+      videoId: 'local-abcdefgh',
+      meta,
+      totalBytes: file.size,
+      integrity: meta.integrity,
+    });
+    const sentOfType = (type: string) =>
+      channels.guest.sent.filter(
+        (message) => (message.data as { type?: string }).type === type
+      );
+
+    act(() => channels.connect());
+    // Fail an offer so retry() starts from a terminal error.
+    act(() => {
+      channels.host.send('guest-1', offer(41));
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    act(() => {
+      channels.host.send('guest-1', { type: 'FILE_END', transferId: 41 });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('error');
+    });
+
+    channels.guest.sent.length = 0;
+    act(() => guest.result.current.retry());
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    expect(sentOfType('FILE_REQUEST')).toHaveLength(1);
+
+    // Cancel while the retried offer is still in flight.
+    act(() => guest.result.current.cancel());
+    expect(guest.result.current.status.phase).toBe('cancelled');
+
+    channels.guest.sent.length = 0;
+    act(() => {
+      channels.host.send('guest-1', offer(42));
+    });
+    await waitFor(() => {
+      expect(
+        sentOfType('FILE_CANCEL').some(
+          (message) =>
+            (message.data as { reason?: string }).reason === 'user'
+        )
+      ).toBe(true);
+    });
+    expect(sentOfType('FILE_ACCEPT')).toHaveLength(0);
+    expect(guest.result.current.status.phase).toBe('cancelled');
+
+    // A fresh retry forgets the cancellation and accepts the next offer.
+    act(() => guest.result.current.retry());
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    channels.guest.sent.length = 0;
+    act(() => {
+      channels.host.send('guest-1', offer(43));
+    });
+    await waitFor(() => {
+      expect(sentOfType('FILE_ACCEPT')).toHaveLength(1);
+    });
+    expect(guest.result.current.status.phase).toBe('offering');
+
+    act(() => guest.unmount());
+  }, 15000);
+
+  it('dismiss clears a cancelled retry so a later offer is accepted', async () => {
+    const { file, meta } = await makeLocalFile();
+    const channels = createChannelPair();
+    const guest = renderHook(() =>
+      useFileTransfer({
+        enabled: true,
+        isHost: false,
+        myId: 'guest-1',
+        hostPeerId: 'host-1',
+        peers: [],
+        currentLocal: null,
+        activeVideoId: 'local-abcdefgh',
+        hasLocalFile: () => false,
+        channel: channels.guest,
+        onFileReceived: vi.fn(),
+        maxBytes: 1024 * 1024,
+      })
+    );
+    const offer = (transferId: number) => ({
+      type: 'FILE_OFFER',
+      transferId,
+      videoId: 'local-abcdefgh',
+      meta,
+      totalBytes: file.size,
+      integrity: meta.integrity,
+    });
+    const sentOfType = (type: string) =>
+      channels.guest.sent.filter(
+        (message) => (message.data as { type?: string }).type === type
+      );
+
+    act(() => channels.connect());
+    act(() => {
+      channels.host.send('guest-1', offer(51));
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    act(() => {
+      channels.host.send('guest-1', { type: 'FILE_END', transferId: 51 });
+    });
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('error');
+    });
+
+    act(() => guest.result.current.retry());
+    await waitFor(() => {
+      expect(guest.result.current.status.phase).toBe('offering');
+    });
+    act(() => guest.result.current.cancel());
+    expect(guest.result.current.status.phase).toBe('cancelled');
+
+    act(() => guest.result.current.dismiss());
+    expect(guest.result.current.status.phase).toBe('idle');
+
+    channels.guest.sent.length = 0;
+    act(() => {
+      channels.host.send('guest-1', offer(52));
+    });
+    await waitFor(() => {
+      expect(sentOfType('FILE_ACCEPT')).toHaveLength(1);
+    });
+    expect(guest.result.current.status.phase).toBe('offering');
+
+    act(() => guest.unmount());
+  }, 15000);
+
   it('does not preview or offer a current file over maxBytes', async () => {
     const maxBytes = 1024 * 1024;
     const { file, meta } = await makeLocalFile(maxBytes + 1);

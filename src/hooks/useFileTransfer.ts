@@ -313,6 +313,8 @@ export function useFileTransfer(
   const keptPreviewRef = useRef<Map<string, KeptPreview>>(new Map());
   const lastPeerRef = useRef<string | null>(null);
   const pendingRequestRef = useRef<string | null>(null);
+  /** Playback offers the guest cancelled before they arrived (#167). */
+  const cancelledOffersRef = useRef<Set<string>>(new Set());
   const offeringRef = useRef<Set<string>>(new Set());
   const statusRef = useRef<FileTransferStatus>({ phase: 'idle' });
   const previewStatusRef = useRef<FileTransferStatus>({ phase: 'idle' });
@@ -867,6 +869,16 @@ export function useFileTransfer(
                 type: 'FILE_CANCEL',
                 transferId: data.transferId,
                 reason: 'queue-changed',
+              });
+              return;
+            }
+
+            if (!isPrefetch && cancelledOffersRef.current.has(data.videoId)) {
+              // The user cancelled while waiting for this retry's offer (#167).
+              sendControl(peerId, {
+                type: 'FILE_CANCEL',
+                transferId: data.transferId,
+                reason: 'user',
               });
               return;
             }
@@ -1706,6 +1718,8 @@ export function useFileTransfer(
     const videoId = current.videoId;
     const peerId = lastPeerRef.current ?? hostPeerId;
     if (!peerId || !channel) return;
+    // An explicit retry is a new offer, so a cancelled one may be accepted.
+    cancelledOffersRef.current.delete(videoId);
     setStatusSafe({
       phase: 'offering',
       videoId,
@@ -1728,13 +1742,29 @@ export function useFileTransfer(
 
   const cancel = useCallback(() => {
     if (isHost) return;
+    let hasPlaybackIncoming = false;
     for (const incoming of [...incomingRef.current.values()]) {
       if (incoming.purpose === 'playback') {
+        hasPlaybackIncoming = true;
         cancelIncoming(incoming, 'user', true);
       }
     }
+    if (!hasPlaybackIncoming) {
+      // A retry waiting for FILE_OFFER has no IncomingTransfer yet (#167).
+      pendingRequestRef.current = null;
+      const current = statusRef.current;
+      if (current.phase === 'offering') {
+        cancelledOffersRef.current.add(current.videoId);
+        setStatusSafe({
+          phase: 'cancelled',
+          videoId: current.videoId,
+          meta: current.meta,
+          reason: 'user',
+        });
+      }
+    }
     if (activeVideoId) stopKeptPreview(activeVideoId, true);
-  }, [activeVideoId, cancelIncoming, isHost, stopKeptPreview]);
+  }, [activeVideoId, cancelIncoming, isHost, setStatusSafe, stopKeptPreview]);
 
   const dismiss = useCallback(() => {
     if (isHost) return;
@@ -1749,6 +1779,7 @@ export function useFileTransfer(
     // Only a terminal transfer is dismissed here. An idle / in-flight status
     // is left alone so a stray click cannot stop progress.
     if (current.phase === 'error' || current.phase === 'cancelled') {
+      cancelledOffersRef.current.clear();
       setStatusSafe({ phase: 'idle' });
     }
   }, [cancel, isHost, setStatusSafe]);
