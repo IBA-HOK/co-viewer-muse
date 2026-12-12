@@ -605,16 +605,29 @@ function LocalFileInner(props: PlayerProps) {
               ? `⚠ ${failedTransfer.message}`
               : '受信をキャンセルしました'}
           </p>
-          {(failedTransfer.phase === 'cancelled' || failedTransfer.retryable) &&
-            props.onRetryLocalTransfer && (
-              <button
-                type="button"
-                onClick={props.onRetryLocalTransfer}
-                className="nothing-mono mt-1 bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
-              >
-                再試行
-              </button>
-            )}
+          <div className="mt-1 flex flex-wrap gap-2">
+            {(failedTransfer.phase === 'cancelled' || failedTransfer.retryable) &&
+              props.onRetryLocalTransfer && (
+                <button
+                  type="button"
+                  onClick={props.onRetryLocalTransfer}
+                  className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+                >
+                  再試行
+                </button>
+              )}
+            {props.onDismissLocalTransfer &&
+              (failedTransfer.phase === 'error' ||
+                failedTransfer.phase === 'cancelled') && (
+                <button
+                  type="button"
+                  onClick={props.onDismissLocalTransfer}
+                  className="nothing-mono border border-[var(--nothing-border)] bg-black px-3 py-1 text-xs tracking-widest text-[var(--nothing-text-dim)] hover:text-[var(--nothing-text)]"
+                >
+                  閉じる
+                </button>
+              )}
+          </div>
         </div>
       )}
 

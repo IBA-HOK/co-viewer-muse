@@ -316,6 +316,57 @@ describe('Player · local file', () => {
     expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
   });
 
+  it('dismisses a non-retryable transfer error over the preview without cancelling', () => {
+    const onDismissLocalTransfer = vi.fn();
+    const onCancelLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'error',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      message: 'ファイルが大きすぎるため自動受信できません。',
+      retryable: false,
+      fallbackToManual: true,
+    };
+    renderPlayer({
+      localFileUrl: 'blob:preview',
+      localTransferEnabled: true,
+      localTransfer: status,
+      onDismissLocalTransfer,
+      onCancelLocalTransfer,
+    });
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '再試行' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '閉じる' }));
+    expect(onDismissLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(onCancelLocalTransfer).not.toHaveBeenCalled();
+  });
+
+  it('hides the cancelled transfer overlay after dismiss returns it to idle', () => {
+    const onDismissLocalTransfer = vi.fn();
+    const onCancelLocalTransfer = vi.fn();
+    const status: FileTransferStatus = {
+      phase: 'cancelled',
+      videoId: 'local-abcdefgh',
+      meta: META,
+      reason: '転送が中断されました。',
+    };
+    const { rerender, props } = renderPlayer({
+      localFileUrl: 'blob:preview',
+      localTransferEnabled: true,
+      localTransfer: status,
+      onDismissLocalTransfer,
+      onCancelLocalTransfer,
+    });
+    expect(screen.getByTestId('local-transfer-error')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '閉じる' }));
+    expect(onDismissLocalTransfer).toHaveBeenCalledTimes(1);
+    expect(onCancelLocalTransfer).not.toHaveBeenCalled();
+
+    rerender(<Player {...props} localTransfer={{ phase: 'idle' }} />);
+    expect(screen.queryByTestId('local-transfer-error')).toBeNull();
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
+  });
+
   it('does not show the transfer error while streaming', () => {
     const status: FileTransferStatus = {
       phase: 'streaming',
