@@ -66,8 +66,22 @@ export default function QueuePanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [topMore, setTopMore] = useState(0);
   const [bottomMore, setBottomMore] = useState(0);
+  const frameRef = useRef<{ id: number; kind: 'raf' | 'timeout' } | null>(null);
 
-  const updateIndicators = useCallback(() => {
+  const cancelFrame = useCallback(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    frameRef.current = null;
+    if (frame.kind === 'raf') {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(frame.id);
+      }
+    } else {
+      window.clearTimeout(frame.id);
+    }
+  }, []);
+
+  const measureIndicators = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !needsCollapse) {
       setTopMore(0);
@@ -79,19 +93,32 @@ export default function QueuePanel({
       setBottomMore(0);
       return;
     }
-    const children = Array.from(el.children) as HTMLElement[];
-    const contTop = el.getBoundingClientRect().top;
-    const contBottom = el.getBoundingClientRect().bottom;
+    const contRect = el.getBoundingClientRect();
+    const contTop = contRect.top;
+    const contBottom = contRect.bottom;
     let above = 0;
     let below = 0;
-    children.forEach((child) => {
+    for (const child of Array.from(el.children) as HTMLElement[]) {
       const r = child.getBoundingClientRect();
       if (r.bottom < contTop + 2) above++;
       else if (r.top > contBottom - 2) below++;
-    });
+    }
     setTopMore(above);
     setBottomMore(below);
   }, [needsCollapse, expanded]);
+
+  const updateIndicators = useCallback(() => {
+    if (frameRef.current) return;
+    const run = () => {
+      frameRef.current = null;
+      measureIndicators();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      frameRef.current = { id: window.requestAnimationFrame(run), kind: 'raf' };
+    } else {
+      frameRef.current = { id: window.setTimeout(run, 16), kind: 'timeout' };
+    }
+  }, [measureIndicators]);
 
   useEffect(() => {
     updateIndicators();
@@ -106,8 +133,9 @@ export default function QueuePanel({
       el.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onScroll);
       ro.disconnect();
+      cancelFrame();
     };
-  }, [updateIndicators, queue]);
+  }, [updateIndicators, queue, cancelFrame]);
 
   useEffect(() => {
     const t = window.setTimeout(updateIndicators, 50);
@@ -174,8 +202,7 @@ export default function QueuePanel({
             </div>
           )}
         <div ref={scrollRef} className={`${expanded ? 'max-h-72' : 'max-h-36'} space-y-1.5 overflow-y-auto pr-1`}>
-          {queue.map((item) => {
-            const i = queue.findIndex((q) => q.id === item.id);
+          {queue.map((item, i) => {
             const isCurrent = item.id === currentId;
             const isFirst = i === 0;
             const isLast = i === queue.length - 1;
