@@ -41,6 +41,30 @@ const AUDIO_GRACE_MS = 1500;
  * silent preview instead of risking an OOM.
  */
 const MAX_AUDIO_DECODE_SEC = 600;
+/**
+ * Without a known duration there is no time-based guard, so cap the encoded
+ * source size as well. The whole file is read into memory before Web Audio can
+ * decode it; falling back to the silent preview is always preferable to
+ * risking an OOM on a large, unbounded file.
+ */
+export const MAX_AUDIO_DECODE_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Decide whether decoding the source's audio is safe. A known duration keeps
+ * the original 600 s limit; an unknown/zero duration falls back to a byte
+ * limit because `decodeAudioData` needs the entire file in memory. Anything
+ * that cannot be measured is rejected.
+ */
+export function shouldDecodePreviewAudio(
+  fileSize: number,
+  durationSec: number
+): boolean {
+  if (!Number.isFinite(fileSize) || fileSize < 0) return false;
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    return durationSec <= MAX_AUDIO_DECODE_SEC;
+  }
+  return fileSize <= MAX_AUDIO_DECODE_BYTES;
+}
 
 /** MIME type of an audio-bearing preview, accepted by Chrome's MSE. */
 export const PREVIEW_AUDIO_MIME = 'video/webm;codecs=vp8,opus';
@@ -796,17 +820,19 @@ function getOfflineAudioContextCtor(): OfflineAudioContextCtor | null {
  */
 async function decodePreviewAudio(
   file: File,
-  durationSec: number
+  durationSec: number,
+  signal?: AbortSignal
 ): Promise<DecodedPreviewAudio | null> {
-  if (Number.isFinite(durationSec) && durationSec > MAX_AUDIO_DECODE_SEC) {
-    return null;
-  }
+  if (!shouldDecodePreviewAudio(file.size, durationSec)) return null;
+  if (signal?.aborted) return null;
   const Offline = getOfflineAudioContextCtor();
   if (!Offline) return null;
   let buffer: DecodedAudioBufferLike;
   try {
     const context = new Offline(2, 1, OPUS_SAMPLE_RATE);
+    if (signal?.aborted) return null;
     const encoded = await file.arrayBuffer();
+    if (signal?.aborted) return null;
     buffer = await context.decodeAudioData(encoded);
   } catch {
     return null;
@@ -884,7 +910,7 @@ async function encodePreviewAudio(
   };
   const Encoder = scope.AudioEncoder;
   const Data = scope.AudioData;
-  const decoded = await decodePreviewAudio(file, durationSec);
+  const decoded = await decodePreviewAudio(file, durationSec, signal);
   if (!decoded || signal.aborted) return null;
 
   const config = {
