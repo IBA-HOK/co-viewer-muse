@@ -47,9 +47,10 @@ import {
 export { NICKNAME_BROADCAST_DELAY_MS, scheduleNicknameBroadcast } from './nicknameBroadcast';
 
 function useRoomIdFromUrl(): string | null {
-  return useState(
-    () => new URLSearchParams(window.location.search).get('room')
-  )[0];
+  return useState(() => {
+    const room = new URLSearchParams(window.location.search).get('room')?.trim();
+    return room || null;
+  })[0];
 }
 
 function safeDecodeURIComponent(raw: string): string | null {
@@ -63,9 +64,16 @@ function safeDecodeURIComponent(raw: string): string | null {
 export function extractRoomId(input: string): string | null {
   const v = input.trim();
   if (!v) return null;
-  const match = v.match(/[?&]room=([^&\s]+)/);
-  if (match) return safeDecodeURIComponent(match[1]);
-  return v;
+  const isUrlLike = v.includes('://') || v.startsWith('?') || v.startsWith('/');
+  if (!isUrlLike) return v;
+  // Ignore the fragment so a trailing #fragment is not treated as part of
+  // the room ID (nor mistaken for a query string).
+  const match = v.split('#')[0].match(/[?&]room=([^&]*)/);
+  if (!match || !match[1]) return null;
+  const decoded = safeDecodeURIComponent(match[1]);
+  if (decoded === null) return null;
+  const room = decoded.trim();
+  return room || null;
 }
 
 const PANEL_VIEWS = [

@@ -79,6 +79,16 @@ describe('extractRoomId', () => {
     expect(extractRoomId('https://example.com/?room=%E3%81%82')).toBe('あ');
     expect(extractRoomId('co-viewer-abc-123')).toBe('co-viewer-abc-123');
   });
+
+  it('returns null for non-invite URLs and empty room values', () => {
+    expect(extractRoomId('https://example.com/')).toBeNull();
+    expect(extractRoomId('?room=')).toBeNull();
+    expect(extractRoomId('https://example.com/?room=%20')).toBeNull();
+  });
+
+  it('excludes the fragment from the room ID', () => {
+    expect(extractRoomId('https://example.com/?room=abc#frag')).toBe('abc');
+  });
 });
 
 describe('App · join by invalid link', () => {
@@ -130,6 +140,23 @@ describe('App · join by invalid link', () => {
 
     fireEvent.change(input, {
       target: { value: 'https://example.com/?room=abc%' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '参加' }));
+
+    expect(
+      screen.getByText('招待URL または ルームIDを確認してください')
+    ).toBeTruthy();
+    expect(window.location.href).toBe('http://localhost/');
+  });
+
+  it('shows joinError for a non-invite URL', () => {
+    render(<App />);
+    const input = screen.getByPlaceholderText(
+      '招待URL または ルームID'
+    ) as HTMLInputElement;
+
+    fireEvent.change(input, {
+      target: { value: 'https://example.com/' },
     });
     fireEvent.click(screen.getByRole('button', { name: '参加' }));
 
