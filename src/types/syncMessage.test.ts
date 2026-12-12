@@ -3,8 +3,13 @@ import {
   isValidSyncMessage,
   MAX_CHAT_NAME_LENGTH,
   MAX_CHAT_TEXT_LENGTH,
+  MAX_SYNC_ADDED_BY_LENGTH,
+  MAX_SYNC_DISPLAY_NAME_LENGTH,
   MAX_SYNC_PARTICIPANTS,
+  MAX_SYNC_PEER_ID_LENGTH,
+  MAX_SYNC_QUEUE_ID_LENGTH,
   MAX_SYNC_QUEUE_ITEMS,
+  MAX_SYNC_VIDEO_ID_LENGTH,
   type Participant,
   type QueueItem,
   type SyncMessage,
@@ -631,5 +636,190 @@ describe('isValidSyncMessage · local file metadata', () => {
         senderId: 'host-1',
       })
     ).toBe(false);
+  });
+});
+
+describe('isValidSyncMessage · per-field length limits', () => {
+  const LIMIT_QUEUE_ITEM: QueueItem = {
+    id: 'q'.repeat(MAX_SYNC_QUEUE_ID_LENGTH),
+    platform: 'youtube',
+    videoId: 'v'.repeat(MAX_SYNC_VIDEO_ID_LENGTH),
+    addedBy: 'a'.repeat(MAX_SYNC_ADDED_BY_LENGTH),
+  };
+  const LIMIT_PARTICIPANT: Participant = {
+    peerId: 'p'.repeat(MAX_SYNC_PEER_ID_LENGTH),
+    name: 'n'.repeat(MAX_SYNC_DISPLAY_NAME_LENGTH),
+    isHost: true,
+    role: 'Host',
+  };
+
+  it('accepts participants and queue items exactly at the string limits', () => {
+    expect(
+      isValidSyncMessage({
+        type: 'PARTICIPANTS',
+        participants: [LIMIT_PARTICIPANT],
+        senderId: 's'.repeat(MAX_SYNC_PEER_ID_LENGTH),
+      })
+    ).toBe(true);
+    expect(
+      isValidSyncMessage({
+        type: 'QUEUE_UPDATE',
+        queue: [LIMIT_QUEUE_ITEM],
+        currentId: 'c'.repeat(MAX_SYNC_QUEUE_ID_LENGTH),
+        currentTime: 0,
+        senderId: 's'.repeat(MAX_SYNC_PEER_ID_LENGTH),
+      })
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'a participant name one character over the limit',
+      {
+        type: 'PARTICIPANTS',
+        participants: [
+          {
+            ...LIMIT_PARTICIPANT,
+            name: 'n'.repeat(MAX_SYNC_DISPLAY_NAME_LENGTH + 1),
+          },
+        ],
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a participant peerId one character over the limit',
+      {
+        type: 'PARTICIPANTS',
+        participants: [
+          {
+            ...LIMIT_PARTICIPANT,
+            peerId: 'p'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+          },
+        ],
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a queue item id one character over the limit',
+      {
+        type: 'QUEUE_UPDATE',
+        queue: [
+          { ...LIMIT_QUEUE_ITEM, id: 'q'.repeat(MAX_SYNC_QUEUE_ID_LENGTH + 1) },
+        ],
+        currentId: null,
+        currentTime: 0,
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a non-local videoId one character over the limit',
+      {
+        type: 'QUEUE_UPDATE',
+        queue: [
+          {
+            ...LIMIT_QUEUE_ITEM,
+            videoId: 'v'.repeat(MAX_SYNC_VIDEO_ID_LENGTH + 1),
+          },
+        ],
+        currentId: null,
+        currentTime: 0,
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a queue item addedBy one character over the limit',
+      {
+        type: 'QUEUE_UPDATE',
+        queue: [
+          {
+            ...LIMIT_QUEUE_ITEM,
+            addedBy: 'a'.repeat(MAX_SYNC_ADDED_BY_LENGTH + 1),
+          },
+        ],
+        currentId: null,
+        currentTime: 0,
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a SYNC_PING videoId over the limit',
+      {
+        type: 'SYNC_PING',
+        currentTime: 0,
+        isPlaying: true,
+        videoId: 'v'.repeat(MAX_SYNC_VIDEO_ID_LENGTH + 1),
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a CHAT_MESSAGE peerId over the limit',
+      {
+        type: 'CHAT_MESSAGE',
+        peerId: 'p'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+        name: 'Guest',
+        text: 'hello',
+        timestamp: 1,
+        senderId: 'guest-1',
+      },
+    ],
+    [
+      'a senderId over the limit',
+      {
+        type: 'REQUEST_STATE',
+        senderId: 's'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+      },
+    ],
+    [
+      'a targetPeerId over the limit',
+      {
+        type: 'ROLE_UPDATE',
+        targetPeerId: 't'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+        role: 'Viewer',
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a relayedFrom over the limit',
+      {
+        type: 'PLAY',
+        currentTime: 0,
+        relayedFrom: 'r'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a currentId over the limit',
+      {
+        type: 'QUEUE_UPDATE',
+        queue: [LIMIT_QUEUE_ITEM],
+        currentId: 'c'.repeat(MAX_SYNC_QUEUE_ID_LENGTH + 1),
+        currentTime: 0,
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a STATE_SNAPSHOT videoId over the limit',
+      {
+        type: 'STATE_SNAPSHOT',
+        platform: 'youtube',
+        videoId: 'v'.repeat(MAX_SYNC_VIDEO_ID_LENGTH + 1),
+        currentTime: 0,
+        isPlaying: false,
+        queue: [LIMIT_QUEUE_ITEM],
+        currentId: null,
+        senderId: 'host-1',
+      },
+    ],
+    [
+      'a NAME_UPDATE peerId over the limit',
+      {
+        type: 'NAME_UPDATE',
+        peerId: 'p'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+        name: 'Alice',
+        senderId: 'peer-1',
+      },
+    ],
+  ])('rejects %s', (_label, value) => {
+    expect(isValidSyncMessage(value)).toBe(false);
   });
 });

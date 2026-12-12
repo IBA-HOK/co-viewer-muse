@@ -5,8 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useRoomSync } from './useRoomSync';
 import {
+  MAX_SYNC_ADDED_BY_LENGTH,
+  MAX_SYNC_DISPLAY_NAME_LENGTH,
   MAX_SYNC_PARTICIPANTS,
+  MAX_SYNC_PEER_ID_LENGTH,
+  MAX_SYNC_QUEUE_ID_LENGTH,
   MAX_SYNC_QUEUE_ITEMS,
+  MAX_SYNC_VIDEO_ID_LENGTH,
   type Participant,
   type QueueItem,
   type SyncMessage,
@@ -205,6 +210,79 @@ describe('useRoomSync · untrusted message validation', () => {
         {
           type: 'PARTICIPANTS',
           participants: oversizedParticipants,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(result.current.queue).toEqual(QUEUE);
+    expect(result.current.currentId).toBe(QUEUE[0].id);
+    expect(result.current.participants).toEqual(PARTICIPANTS);
+  });
+
+  it('ignores over-long PARTICIPANTS and QUEUE_UPDATE fields without changing state', () => {
+    const result = mountGuest();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: QUEUE,
+          currentId: QUEUE[0].id,
+          currentTime: 12,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+      result.current.handleIncoming(
+        { type: 'PARTICIPANTS', participants: PARTICIPANTS, senderId: 'host-1' },
+        'host-1'
+      );
+    });
+
+    expect(result.current.queue).toEqual(QUEUE);
+    expect(result.current.currentId).toBe(QUEUE[0].id);
+    expect(result.current.participants).toEqual(PARTICIPANTS);
+
+    const overlongParticipants: Participant[] = [
+      {
+        peerId: 'host-1',
+        name: 'n'.repeat(MAX_SYNC_DISPLAY_NAME_LENGTH + 1),
+        isHost: true,
+        role: 'Host',
+      },
+      {
+        peerId: 'p'.repeat(MAX_SYNC_PEER_ID_LENGTH + 1),
+        name: 'Guest',
+        isHost: false,
+        role: 'Viewer',
+      },
+    ];
+    const overlongQueue: QueueItem[] = [
+      {
+        id: 'q'.repeat(MAX_SYNC_QUEUE_ID_LENGTH + 1),
+        platform: 'youtube',
+        videoId: 'v'.repeat(MAX_SYNC_VIDEO_ID_LENGTH + 1),
+        addedBy: 'a'.repeat(MAX_SYNC_ADDED_BY_LENGTH + 1),
+      },
+    ];
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'QUEUE_UPDATE',
+          queue: overlongQueue,
+          currentId: overlongQueue[0].id,
+          currentTime: 0,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+      result.current.handleIncoming(
+        {
+          type: 'PARTICIPANTS',
+          participants: overlongParticipants,
           senderId: 'host-1',
         },
         'host-1'

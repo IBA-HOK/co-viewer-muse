@@ -265,6 +265,13 @@ export const MAX_CHAT_NAME_LENGTH = 24;
 export const MAX_SYNC_QUEUE_ITEMS = 1000;
 export const MAX_SYNC_PARTICIPANTS = 128;
 
+/** Maximum string lengths accepted in sync messages from remote peers. */
+export const MAX_SYNC_PEER_ID_LENGTH = 128;
+export const MAX_SYNC_DISPLAY_NAME_LENGTH = 64;
+export const MAX_SYNC_QUEUE_ID_LENGTH = 128;
+export const MAX_SYNC_VIDEO_ID_LENGTH = 128;
+export const MAX_SYNC_ADDED_BY_LENGTH = 64;
+
 /** Bounds for local-media metadata accepted from remote peers. */
 export const MAX_LOCAL_FILE_NAME_LENGTH = 255;
 export const MAX_LOCAL_MIME_LENGTH = 100;
@@ -279,6 +286,10 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function isBoundedString(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.length <= maxLength;
+}
+
 function isPlatform(value: unknown): value is Platform {
   return PLATFORMS.includes(value as Platform);
 }
@@ -291,7 +302,9 @@ function isParticipant(value: unknown): value is Participant {
   if (!isRecord(value)) return false;
   return (
     typeof value.peerId === 'string' &&
+    value.peerId.length <= MAX_SYNC_PEER_ID_LENGTH &&
     typeof value.name === 'string' &&
+    value.name.length <= MAX_SYNC_DISPLAY_NAME_LENGTH &&
     typeof value.isHost === 'boolean' &&
     isRole(value.role)
   );
@@ -301,16 +314,18 @@ function isQueueItem(value: unknown): value is QueueItem {
   if (!isRecord(value)) return false;
   if (
     typeof value.id !== 'string' ||
+    value.id.length > MAX_SYNC_QUEUE_ID_LENGTH ||
     !isPlatform(value.platform) ||
     typeof value.videoId !== 'string' ||
-    typeof value.addedBy !== 'string'
+    typeof value.addedBy !== 'string' ||
+    value.addedBy.length > MAX_SYNC_ADDED_BY_LENGTH
   ) {
     return false;
   }
   if (value.platform !== 'local') {
     // Backward compatibility: a non-local item may legitimately omit `local`.
     // A stray `local` field on a YouTube/Niconico item is simply ignored.
-    return true;
+    return value.videoId.length <= MAX_SYNC_VIDEO_ID_LENGTH;
   }
   return (
     LOCAL_VIDEO_ID_RE.test(value.videoId) && isLocalMediaMeta(value.local)
@@ -417,86 +432,90 @@ export function isValidSyncMessage(value: unknown): value is SyncMessage {
     case 'PAUSE':
     case 'SEEK':
       return (
-        typeof value.senderId === 'string' &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH) &&
         isFiniteNumber(value.currentTime) &&
         (value.relayedFrom === undefined ||
-          typeof value.relayedFrom === 'string')
+          isBoundedString(value.relayedFrom, MAX_SYNC_PEER_ID_LENGTH))
       );
     case 'SYNC_PING':
       return (
-        typeof value.senderId === 'string' &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH) &&
         isFiniteNumber(value.currentTime) &&
         typeof value.isPlaying === 'boolean' &&
         (value.sentAt === undefined || isFiniteNumber(value.sentAt)) &&
         (value.platform === undefined || isPlatform(value.platform)) &&
-        (value.videoId === undefined || typeof value.videoId === 'string') &&
+        (value.videoId === undefined ||
+          isBoundedString(value.videoId, MAX_SYNC_VIDEO_ID_LENGTH)) &&
         (value.buffering === undefined ||
           typeof value.buffering === 'boolean')
       );
     case 'ROLE_UPDATE':
       return (
-        typeof value.targetPeerId === 'string' &&
+        isBoundedString(value.targetPeerId, MAX_SYNC_PEER_ID_LENGTH) &&
         isRole(value.role) &&
-        typeof value.senderId === 'string'
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'PARTICIPANTS':
       return (
         isParticipants(value.participants) &&
-        typeof value.senderId === 'string'
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'REQUEST_STATE':
-      return typeof value.senderId === 'string';
+      return isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH);
     case 'QUEUE_UPDATE':
       return (
         isQueue(value.queue) &&
-        (value.currentId === null || typeof value.currentId === 'string') &&
+        (value.currentId === null ||
+          isBoundedString(value.currentId, MAX_SYNC_QUEUE_ID_LENGTH)) &&
         isFiniteNumber(value.currentTime) &&
         (value.restart === undefined || typeof value.restart === 'boolean') &&
         (value.relayedFrom === undefined ||
-          typeof value.relayedFrom === 'string') &&
-        typeof value.senderId === 'string'
+          isBoundedString(value.relayedFrom, MAX_SYNC_PEER_ID_LENGTH)) &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'STATE_SNAPSHOT':
       return (
         isPlatform(value.platform) &&
-        typeof value.videoId === 'string' &&
+        isBoundedString(value.videoId, MAX_SYNC_VIDEO_ID_LENGTH) &&
         (value.platform !== 'local' || LOCAL_VIDEO_ID_RE.test(value.videoId)) &&
         isFiniteNumber(value.currentTime) &&
         typeof value.isPlaying === 'boolean' &&
         isQueue(value.queue) &&
-        (value.currentId === null || typeof value.currentId === 'string') &&
-        typeof value.senderId === 'string'
+        (value.currentId === null ||
+          isBoundedString(value.currentId, MAX_SYNC_QUEUE_ID_LENGTH)) &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'NAME_UPDATE':
       return (
-        typeof value.peerId === 'string' &&
+        isBoundedString(value.peerId, MAX_SYNC_PEER_ID_LENGTH) &&
         typeof value.name === 'string' &&
-        typeof value.senderId === 'string' &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH) &&
         value.name.length <= MAX_CHAT_NAME_LENGTH
       );
     case 'VC_STATE':
       return (
-        typeof value.active === 'boolean' && typeof value.senderId === 'string'
+        typeof value.active === 'boolean' &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'VC_PEER':
       return (
-        typeof value.peerId === 'string' &&
+        isBoundedString(value.peerId, MAX_SYNC_PEER_ID_LENGTH) &&
         typeof value.inVc === 'boolean' &&
-        typeof value.senderId === 'string'
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'DRIVE_MODE':
       return (
         typeof value.enabled === 'boolean' &&
         typeof value.audioOnly === 'boolean' &&
-        typeof value.senderId === 'string'
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH)
       );
     case 'CHAT_MESSAGE':
       return (
-        typeof value.peerId === 'string' &&
+        isBoundedString(value.peerId, MAX_SYNC_PEER_ID_LENGTH) &&
         typeof value.name === 'string' &&
         typeof value.text === 'string' &&
         isFiniteNumber(value.timestamp) &&
-        typeof value.senderId === 'string' &&
+        isBoundedString(value.senderId, MAX_SYNC_PEER_ID_LENGTH) &&
         value.text.length <= MAX_CHAT_TEXT_LENGTH &&
         value.name.length <= MAX_CHAT_NAME_LENGTH
       );
