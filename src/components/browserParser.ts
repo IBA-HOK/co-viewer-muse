@@ -1,4 +1,5 @@
 import { nicoThumbnailUrl } from '../nicoThumbnail';
+import { decodeHtmlEntities } from '../htmlEntities';
 
 export const PAGE_SIZE = 30;
 
@@ -201,13 +202,9 @@ export function extractYouTubeResults(html: string): SearchResult[] {
 // Nico — scrapes the JSON embedded in the search page HTML.
 // ---------------------------------------------------------------------------
 export function extractNicoResults(html: string): SearchResult[] {
-  const u = html
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&gt;/g, '>')
-    .replace(/&lt;/g, '<')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'");
+  // Decode the whole page once: a single pass keeps already-encoded text such
+  // as `&amp;lt;` from being decoded twice.
+  const u = decodeHtmlEntities(html);
   const re =
     /(sm|nm|so)(\d+)"\s*,\s*"contentType"\s*:\s*"[^"]*"\s*,\s*"title"\s*:\s*"((?:\\.|[^"\\])*)"[\s\S]*?"thumbnail"\s*:\s*\{\s*"url"\s*:\s*"([^"]*)"/g;
   const results: SearchResult[] = [];

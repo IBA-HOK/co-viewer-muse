@@ -93,6 +93,26 @@ describe('extractNicoResults', () => {
     expect(r[0].platform).toBe('nico');
   });
 
+  it('decodes HTML entities exactly once', () => {
+    const html = NICO_HTML.replace(
+      '\\u3042\\u3044\\u3046',
+      'A &amp;lt; B'
+    );
+    const r = extractNicoResults(html);
+    expect(r).toHaveLength(1);
+    expect(r[0].title).toBe('A &lt; B');
+  });
+
+  it('decodes hexadecimal numeric references in titles', () => {
+    const html = NICO_HTML.replace(
+      '\\u3042\\u3044\\u3046',
+      'It&#x27;s'
+    );
+    const r = extractNicoResults(html);
+    expect(r).toHaveLength(1);
+    expect(r[0].title).toBe("It's");
+  });
+
   it('returns [] for unrelated html', () => {
     expect(extractNicoResults('plain text no ids')).toEqual([]);
   });
