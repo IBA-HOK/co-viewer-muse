@@ -176,10 +176,13 @@ const HOST_NAME_SUFFIX = ' (Host)';
  * the suffix and the host never gets it twice.
  */
 export function stripReservedHostSuffix(name: string): string {
-  const trimmed = name.trim();
-  return trimmed.endsWith(HOST_NAME_SUFFIX)
-    ? trimmed.slice(0, -HOST_NAME_SUFFIX.length).trimEnd()
-    : trimmed;
+  let trimmed = name.trim();
+  // Remove every trailing reserved suffix, not just one: a pasted
+  // "Alice (Host) (Host)" must still canonicalize to "Alice".
+  while (trimmed.endsWith(HOST_NAME_SUFFIX)) {
+    trimmed = trimmed.slice(0, -HOST_NAME_SUFFIX.length).trimEnd();
+  }
+  return trimmed;
 }
 
 /**
