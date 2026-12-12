@@ -945,6 +945,10 @@ export default function App() {
     currentLocalItem.local.sizeBytes > getMaxTransferBytes();
 
   const localTransferStatus = useMemo(() => {
+    // Auto-receive only applies to guests on the star transport. The host holds
+    // the file itself and the MQTT bus has no binary side channel, so the size
+    // limit must not produce a receive error in either case.
+    if (!fileTransferEnabled || transport.isHost) return { phase: 'idle' as const };
     if (currentLocalTooLarge && currentLocalItem?.local) {
       return {
         phase: 'error' as const,
@@ -960,7 +964,13 @@ export default function App() {
     if (status.phase === 'idle') return status;
     if (status.videoId !== currentLocalItem?.videoId) return null;
     return status;
-  }, [currentLocalItem, currentLocalTooLarge, fileTransfer.status]);
+  }, [
+    currentLocalItem,
+    currentLocalTooLarge,
+    fileTransferEnabled,
+    fileTransfer.status,
+    transport.isHost,
+  ]);
 
   const localStatus = useMemo(() => {
     const status: Record<string, LocalQueueStatus> = {};
@@ -1460,6 +1470,7 @@ export default function App() {
               localTransfer={localTransferStatus}
               localTransferEnabled={
                 fileTransferEnabled &&
+                !transport.isHost &&
                 !currentLocalTooLarge &&
                 dismissedTransferVideoId !== currentLocalItem?.videoId &&
                 canComputeLocalMediaIntegrity() &&

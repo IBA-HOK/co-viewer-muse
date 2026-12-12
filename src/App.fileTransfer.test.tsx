@@ -3,23 +3,36 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
+import { getMaxTransferBytes } from './transfer/fileTransfer';
 import type { UseFileTransferOptions } from './hooks/useFileTransfer';
-import type { LocalMediaMeta, QueueItem, SyncMessage } from './types';
+import type {
+  FileTransferStatus,
+  LocalMediaMeta,
+  QueueItem,
+  SyncMessage,
+} from './types';
 
 const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
   sendTo: vi.fn(),
   peerTransport: null as unknown as Record<string, unknown>,
   mqttTransport: null as unknown as Record<string, unknown>,
-  mqttOptions: null as unknown as { enabled?: boolean },
+  mqttOptions: null as unknown as {
+    enabled?: boolean;
+    onMessage?: (msg: SyncMessage, fromPeerId: string) => void;
+  },
   peerOptions: null as unknown as {
     onMessage: (msg: SyncMessage, fromPeerId: string) => void;
     onConnected?: (host: boolean) => void;
   } | null,
   transferOptions: [] as UseFileTransferOptions[],
   playerProps: null as unknown as {
+    localTransfer?: FileTransferStatus | null;
     localTransferEnabled?: boolean;
     localFileUrl?: string | null;
+  } | null,
+  localFilePanelProps: null as unknown as {
+    onAddFile?: (file: File, meta: LocalMediaMeta) => void;
   } | null,
 }));
 
@@ -71,10 +84,7 @@ vi.mock('./hooks/useVoiceChat', () => ({
 }));
 
 vi.mock('./components/Player', () => ({
-  Player: (props: {
-    localTransferEnabled?: boolean;
-    localFileUrl?: string | null;
-  }) => {
+  Player: (props: NonNullable<typeof mocks.playerProps>) => {
     mocks.playerProps = props;
     return null;
   },
@@ -84,7 +94,12 @@ vi.mock('./components/ChatPanel', () => ({ default: () => null }));
 vi.mock('./components/ParticipantList', () => ({ default: () => null }));
 vi.mock('./components/VoiceChatPanel', () => ({ default: () => null }));
 vi.mock('./components/BrowserPanel', () => ({ default: () => null }));
-vi.mock('./components/LocalFilePanel', () => ({ default: () => null }));
+vi.mock('./components/LocalFilePanel', () => ({
+  default: (props: NonNullable<typeof mocks.localFilePanelProps>) => {
+    mocks.localFilePanelProps = props;
+    return null;
+  },
+}));
 vi.mock('./components/DriveModePanel', () => ({ default: () => null }));
 vi.mock('./components/VolumeMixerPanel', () => ({ default: () => null }));
 vi.mock('./components/JoinModal', () => ({ default: () => null }));
@@ -115,6 +130,42 @@ function latestTransferEnabled(): boolean | undefined {
   return mocks.transferOptions[mocks.transferOptions.length - 1]?.enabled;
 }
 
+function tooLargeMeta(fileName = 'huge.mp4'): LocalMediaMeta {
+  return {
+    fileName,
+    sizeBytes: getMaxTransferBytes() + 1,
+    durationSec: 1,
+    mimeType: 'video/mp4',
+  };
+}
+
+function localQueueMessage(meta: LocalMediaMeta): SyncMessage {
+  const item: QueueItem = {
+    id: 'local:aaaaaaaa',
+    platform: 'local',
+    videoId: 'aaaaaaaa',
+    addedBy: 'Host',
+    local: meta,
+  };
+  return {
+    type: 'QUEUE_UPDATE',
+    queue: [item],
+    currentId: item.id,
+    currentTime: 0,
+    senderId: 'host-1',
+  };
+}
+
+async function addHostLocalFile(meta: LocalMediaMeta) {
+  const file = new File(['too-large'], meta.fileName, { type: meta.mimeType });
+  await act(async () => {
+    mocks.localFilePanelProps!.onAddFile!(file, meta);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 describe('App · file transfer follows the selected sync transport', () => {
   const originalTransport = import.meta.env.VITE_TRANSPORT;
 
@@ -126,6 +177,7 @@ describe('App · file transfer follows the selected sync transport', () => {
     mocks.sendTo.mockReset();
     mocks.transferOptions = [];
     mocks.playerProps = null;
+    mocks.localFilePanelProps = null;
     mocks.mqttOptions = null;
     mocks.peerOptions = null;
     mocks.peerTransport = makeTransport('star');
@@ -151,7 +203,8 @@ describe('App · file transfer follows the selected sync transport', () => {
 
     expect(mocks.mqttOptions?.enabled).toBe(false);
     expect(latestTransferEnabled()).toBe(true);
-    expect(mocks.playerProps?.localTransferEnabled).toBe(true);
+    // The host holds the file itself, so it never shows the receive UI.
+    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
   });
 
   it('keeps file transfer disabled while MQTT is connected on the bus', () => {
@@ -169,7 +222,76 @@ describe('App · file transfer follows the selected sync transport', () => {
     render(<App />);
 
     expect(latestTransferEnabled()).toBe(true);
-    expect(mocks.playerProps?.localTransferEnabled).toBe(true);
+    // The host holds the file itself, so it never shows the receive UI.
+    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
+  });
+
+  it('does not create a too-large receive error for the PeerJS host', async () => {
+    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+
+    render(<App />);
+    expect(mocks.peerOptions).not.toBeNull();
+
+    act(() => {
+      mocks.peerOptions!.onConnected?.(true);
+    });
+    await addHostLocalFile(tooLargeMeta());
+
+    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
+    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
+  });
+
+  it('keeps the too-large fallback for a PeerJS guest', () => {
+    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+    mocks.peerTransport = makeTransport('star', true, false);
+
+    render(<App />);
+    expect(mocks.peerOptions).not.toBeNull();
+
+    act(() => {
+      mocks.peerOptions!.onConnected?.(false);
+    });
+    act(() => {
+      mocks.peerOptions!.onMessage(
+        localQueueMessage(tooLargeMeta()),
+        'host-1'
+      );
+    });
+
+    expect(mocks.playerProps?.localTransfer).toMatchObject({
+      phase: 'error',
+      fallbackToManual: true,
+      message:
+        'ファイルが大きすぎるため自動受信できません。各自の端末でファイルを選択してください。',
+    });
+  });
+
+  it('does not create a too-large receive error for the MQTT host', async () => {
+    mocks.mqttTransport = makeTransport('bus', true);
+
+    render(<App />);
+
+    await addHostLocalFile(tooLargeMeta());
+
+    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
+    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
+  });
+
+  it('does not create a too-large receive error for an MQTT guest', () => {
+    mocks.mqttTransport = makeTransport('bus', true, false);
+
+    render(<App />);
+    expect(mocks.mqttOptions).not.toBeNull();
+
+    act(() => {
+      mocks.mqttOptions!.onMessage!(
+        localQueueMessage(tooLargeMeta()),
+        'host-1'
+      );
+    });
+
+    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
+    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
   });
 
   it('does not request state when a background prefetch finishes receiving', () => {
