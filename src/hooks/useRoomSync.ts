@@ -241,12 +241,14 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const controllerRef = useRef<PlayerController | null>(null);
   /**
-   * Whether the controller exposed through `controllerRef` has reported that it
-   * can accept commands. A controller is published by Player before its player
-   * is ready, where load/seek are no-ops, so a snapshot must stay pending until
-   * `onControllerReady` even though `controllerRef.current` is non-null.
+   * The controller instance that reported it can accept commands. A controller
+   * is published by Player before its player is ready, where load/seek are
+   * no-ops, so a snapshot must stay pending until `onControllerReady` even
+   * though `controllerRef.current` is non-null. Player replaces the controller
+   * on platform switch / drive-mode teardown, so the identity must be tracked
+   * instead of a one-way boolean.
    */
-  const controllerReadyRef = useRef(false);
+  const readyControllerRef = useRef<PlayerController | null>(null);
   /**
    * STATE_SNAPSHOT that could not be applied because the player controller was
    * not mounted or not ready yet. It is consumed exactly once by
@@ -1550,7 +1552,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           const controller = controllerRef.current;
           if (
             !controller ||
-            (!controllerReadyRef.current &&
+            (controller !== readyControllerRef.current &&
               controller.isPositionReady?.() === false)
           ) {
             // Player mounts only after `currentMedia` is set, so the first
@@ -2289,24 +2291,26 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
    * cleared before applying, so repeated ready notifications are no-ops.
    */
   const onControllerReady = useCallback(() => {
-    // From now on snapshots are applied immediately even if `isPositionReady`
-    // briefly reports false: the controller has accepted commands once.
-    controllerReadyRef.current = true;
-    const pending = pendingSnapshotRef.current;
+    // From now on snapshots for this controller instance are applied
+    // immediately even if `isPositionReady` briefly reports false: it has
+    // accepted commands once.
     const controller = controllerRef.current;
+    readyControllerRef.current = controller;
+    const pending = pendingSnapshotRef.current;
     if (!pending || !controller) return;
     // Consume the pending snapshot unconditionally: it is only valid for the
     // media that was current when it was recorded. A queue change while the
     // player was mounting leaves it stale and it must not be applied to the
-    // newly mounted video.
+    // newly mounted video. Use the synchronous refs so a queue update and the
+    // ready notification in the same commit still resolve the new media.
     pendingSnapshotRef.current = null;
-    if (pending.videoId !== currentMediaRef.current?.videoId) return;
+    if (pending.videoId !== resolveCurrentMedia()?.videoId) return;
     applyRemote(() => {
       controller.seekTo(pending.currentTime);
       if (pending.isPlaying) controller.play();
       else controller.pause();
     });
-  }, [applyRemote]);
+  }, [applyRemote, resolveCurrentMedia]);
 
   const setVcActive = useCallback(
     (active: boolean) => {

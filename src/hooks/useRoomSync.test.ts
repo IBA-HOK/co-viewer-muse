@@ -937,6 +937,65 @@ describe('useRoomSync · STATE_SNAPSHOT before the controller is ready', () => {
     expect(controller.pause).not.toHaveBeenCalled();
   });
 
+  it('keeps snapshots pending when the ready controller is replaced by a new instance', () => {
+    const result = mountGuestWithoutController();
+    const controllerA: PlayerController = {
+      ...makeController(),
+      isPositionReady: vi.fn(() => false),
+    };
+    const controllerB: PlayerController = {
+      ...makeController(),
+      isPositionReady: vi.fn(() => false),
+    };
+
+    act(() => {
+      result.current.controllerRef.current = controllerA;
+      result.current.onControllerReady();
+    });
+
+    act(() => {
+      result.current.controllerRef.current = controllerB;
+      result.current.handleIncoming(snapshot(true), 'host-1');
+    });
+
+    expect(controllerB.loadMedia).not.toHaveBeenCalled();
+    expect(controllerB.seekTo).not.toHaveBeenCalled();
+    expect(controllerB.play).not.toHaveBeenCalled();
+    expect(controllerB.pause).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'STATE_SNAPSHOT',
+          platform: 'youtube',
+          videoId: 'abc123def45',
+          currentTime: 70,
+          isPlaying: false,
+          queue: QUEUE,
+          currentId: QUEUE[0].id,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    expect(controllerB.seekTo).not.toHaveBeenCalled();
+    expect(controllerB.play).not.toHaveBeenCalled();
+    expect(controllerB.pause).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.onControllerReady();
+    });
+
+    expect(controllerB.seekTo).toHaveBeenCalledTimes(1);
+    expect(controllerB.seekTo).toHaveBeenCalledWith(70);
+    expect(controllerB.pause).toHaveBeenCalledTimes(1);
+    expect(controllerB.play).not.toHaveBeenCalled();
+    expect(controllerA.seekTo).not.toHaveBeenCalled();
+    expect(controllerA.play).not.toHaveBeenCalled();
+    expect(controllerA.pause).not.toHaveBeenCalled();
+  });
+
   it('applies snapshots immediately for a controller without isPositionReady', () => {
     const controller = makeController();
     const result = mountGuest(controller);
