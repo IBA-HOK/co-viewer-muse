@@ -29,6 +29,8 @@ const LOAD_SUPPRESSION_MS = 8000;
 const COMMAND_SUPPRESSION_MS = 1200;
 /** Do not leave a programmatic seek echo armed if `seeked` never arrives. */
 const SEEK_ECHO_SUPPRESSION_MS = 2000;
+/** A seek shorter than this cannot move the playhead enough to fire `seeked`. */
+const SEEK_EPSILON_SECONDS = 0.01;
 
 function describeMediaError(el: HTMLVideoElement): string {
   const code = el.error?.code;
@@ -190,12 +192,16 @@ export function useLocalFilePlayer(
       const pending = pendingSeekRef.current;
       if (pending != null) {
         pendingSeekRef.current = null;
-        try {
-          // Suppress only the `seeked` echo of this programmatic jump.
-          armSeekEchoSuppression(SEEK_ECHO_SUPPRESSION_MS);
-          el.currentTime = pending;
-        } catch {
-          clearSeekEchoSuppression();
+        // Applying the same position fires no `seeked`; arming suppression
+        // would then swallow the user's next real seek.
+        if (Math.abs((el.currentTime || 0) - pending) >= SEEK_EPSILON_SECONDS) {
+          try {
+            // Suppress only the `seeked` echo of this programmatic jump.
+            armSeekEchoSuppression(SEEK_ECHO_SUPPRESSION_MS);
+            el.currentTime = pending;
+          } catch {
+            clearSeekEchoSuppression();
+          }
         }
       }
       // The media is ready: user play / pause must no longer be suppressed as
@@ -398,13 +404,17 @@ export function useLocalFilePlayer(
       pendingPlayRef.current = true;
       return;
     }
-    if (optsRef.current.isRemoteSyncingRef.current) {
+    // Already playing: no `play` event will fire, so arming an echo
+    // suppression here would only swallow the user's next pause.
+    const alreadyPlaying = !el.paused && !el.ended;
+    if (!alreadyPlaying && optsRef.current.isRemoteSyncingRef.current) {
       armCommandSuppression(COMMAND_SUPPRESSION_MS);
     }
     try {
       const promise = el.play() as Promise<void> | undefined;
       if (promise && typeof promise.catch === 'function') {
         promise.catch((err: unknown) => {
+          clearCommandSuppression();
           if (!mountedRef.current) return;
           if ((err as { name?: string })?.name === 'NotAllowedError') {
             setNeedsGesture(true);
@@ -413,22 +423,25 @@ export function useLocalFilePlayer(
       }
     } catch {
       // `play()` can throw synchronously when the source is not ready.
+      clearCommandSuppression();
     }
-  }, [armCommandSuppression]);
+  }, [armCommandSuppression, clearCommandSuppression]);
 
   const pause = useCallback(() => {
     const el = mediaRef.current;
     if (!el) return;
     pendingPlayRef.current = false;
-    if (optsRef.current.isRemoteSyncingRef.current) {
+    // Already stopped: no `pause` event will fire, so do not leave an echo
+    // suppression that would swallow the user's next play.
+    if (!el.paused && !el.ended && optsRef.current.isRemoteSyncingRef.current) {
       armCommandSuppression(COMMAND_SUPPRESSION_MS);
     }
     try {
       el.pause();
     } catch {
-      // ignore
+      clearCommandSuppression();
     }
-  }, [armCommandSuppression]);
+  }, [armCommandSuppression, clearCommandSuppression]);
 
   const seekTo = useCallback(
     (seconds: number) => {
@@ -440,6 +453,9 @@ export function useLocalFilePlayer(
         pendingSeekRef.current = target;
         return;
       }
+      // Seeking to the current position fires no `seeked`; arming suppression
+      // would make the user's next seek disappear.
+      if (Math.abs(el.currentTime - target) < SEEK_EPSILON_SECONDS) return;
       armSeekEchoSuppression(SEEK_ECHO_SUPPRESSION_MS);
       try {
         el.currentTime = target;

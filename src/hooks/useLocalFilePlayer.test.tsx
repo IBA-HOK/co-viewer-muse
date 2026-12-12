@@ -284,6 +284,117 @@ describe('useLocalFilePlayer · drift-guard signals', () => {
   });
 });
 
+describe('useLocalFilePlayer · unchanged remote commands (#170)', () => {
+  it('does not swallow a user pause after a remote play on an already-playing file', () => {
+    const { video, onLocalEvent, isRemoteSyncingRef } = mountHook();
+    setMediaState(video, { currentTime: 10, paused: false, ended: false });
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.play());
+    isRemoteSyncingRef.current = false;
+
+    setMediaState(video, { currentTime: 11, paused: true });
+    act(() => {
+      latest!.pause();
+      video.dispatchEvent(new Event('pause'));
+    });
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PAUSE',
+      currentTime: 11,
+    });
+  });
+
+  it('does not swallow a user play after a remote pause on an already-stopped file', () => {
+    const { video, onLocalEvent, isRemoteSyncingRef } = mountHook();
+    setMediaState(video, { currentTime: 5, paused: true, ended: false });
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.pause());
+    isRemoteSyncingRef.current = false;
+
+    setMediaState(video, { currentTime: 6, paused: false });
+    act(() => {
+      latest!.play();
+      video.dispatchEvent(new Event('play'));
+    });
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PLAY',
+      currentTime: 6,
+    });
+  });
+
+  it('does not swallow a user seek after a remote seek to the same position', () => {
+    const { video, onLocalEvent, isRemoteSyncingRef } = mountHook();
+    setMediaState(video, { currentTime: 30, readyState: 4 });
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.seekTo(30));
+    isRemoteSyncingRef.current = false;
+
+    setMediaState(video, { currentTime: 42 });
+    act(() => {
+      video.dispatchEvent(new Event('seeking'));
+      video.dispatchEvent(new Event('seeked'));
+    });
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'SEEK',
+      currentTime: 42,
+    });
+  });
+
+  it('does not swallow a user seek after applying a same-position pending seek', () => {
+    const { video, onLocalEvent } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+    setMediaState(video, { readyState: 0, currentTime: 0 });
+    act(() => latest!.seekTo(0));
+    setMediaState(video, { readyState: 1 });
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+
+    setMediaState(video, { currentTime: 15 });
+    act(() => {
+      video.dispatchEvent(new Event('seeking'));
+      video.dispatchEvent(new Event('seeked'));
+    });
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'SEEK',
+      currentTime: 15,
+    });
+  });
+
+  it('still suppresses the echoes of remote commands that change state', () => {
+    const { video, onLocalEvent, isRemoteSyncingRef } = mountHook();
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.play());
+    isRemoteSyncingRef.current = false;
+    setMediaState(video, { paused: false });
+    act(() => video.dispatchEvent(new Event('play')));
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.pause());
+    isRemoteSyncingRef.current = false;
+    act(() => video.dispatchEvent(new Event('pause')));
+
+    isRemoteSyncingRef.current = true;
+    act(() => latest!.seekTo(20));
+    isRemoteSyncingRef.current = false;
+    act(() => {
+      video.dispatchEvent(new Event('seeking'));
+      video.dispatchEvent(new Event('seeked'));
+    });
+
+    expect(onLocalEvent).not.toHaveBeenCalled();
+  });
+});
+
 describe('useLocalFilePlayer · end handling and autoplay', () => {
   it('reports END when the file ends normally', () => {
     const { video, onLocalEvent } = mountHook();
