@@ -26,6 +26,16 @@ describe('decodeHtmlEntities', () => {
     expect(decodeHtmlEntities('&amp;#x27;')).toBe('&#x27;');
   });
 
+  it('does not re-decode the result of a numeric reference', () => {
+    expect(decodeHtmlEntities('&#38;quot;')).toBe('&quot;');
+    expect(decodeHtmlEntities('&#38;lt;')).toBe('&lt;');
+    expect(decodeHtmlEntities('&#38;amp;')).toBe('&amp;');
+  });
+
+  it('does not double-decode an escaped named reference', () => {
+    expect(decodeHtmlEntities('&amp;quot;')).toBe('&quot;');
+  });
+
   it('leaves out-of-range and surrogate references unchanged without throwing', () => {
     expect(decodeHtmlEntities('&#x110000;')).toBe('&#x110000;');
     expect(decodeHtmlEntities('&#55296;')).toBe('&#55296;');
