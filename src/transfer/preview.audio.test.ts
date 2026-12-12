@@ -6,7 +6,7 @@
  * They assert the produced WebM structure rather than the encoder internals.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generatePreviewRendition } from './preview';
+import { generatePreviewRendition, MAX_AUDIO_DECODE_BYTES } from './preview';
 import type { LocalMediaMeta } from '../types';
 
 const META: LocalMediaMeta = {
@@ -302,6 +302,38 @@ describe('preview rendition audio (#83 follow-up)', () => {
       { timeoutMs: 3000 }
     );
 
+    expect(result).not.toBeNull();
+    expect(result!.file.type).toBe('video/webm;codecs=vp8');
+    const text = ascii(new Uint8Array(await result!.file.arrayBuffer()));
+    expect(text).not.toContain('A_OPUS');
+  });
+
+  it('does not read the whole file when it exceeds the byte cap despite a known duration', async () => {
+    installAudioMocks();
+    videoElement.duration = 300;
+    videoElement.requestVideoFrameCallback = (listener: () => void) => {
+      queueMicrotask(() => {
+        videoElement.currentTime = 300;
+        videoElement.ended = true;
+        listener();
+      });
+      return 1;
+    };
+    const file = new File([new Uint8Array(64)], 'movie.mp4', {
+      type: 'video/mp4',
+    });
+    Object.defineProperty(file, 'size', {
+      value: MAX_AUDIO_DECODE_BYTES + 1,
+    });
+    const arrayBufferSpy = vi.spyOn(file, 'arrayBuffer');
+
+    const result = await generatePreviewRendition(
+      file,
+      { ...META, durationSec: 300 },
+      { timeoutMs: 3000 }
+    );
+
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
     expect(result).not.toBeNull();
     expect(result!.file.type).toBe('video/webm;codecs=vp8');
     const text = ascii(new Uint8Array(await result!.file.arrayBuffer()));

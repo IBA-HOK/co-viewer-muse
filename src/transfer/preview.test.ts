@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   generatePreviewRendition,
   isWebCodecsAvailable,
+  MAX_AUDIO_DECODE_BYTES,
   previewDimensions,
   PREVIEW_HEIGHT,
+  shouldDecodePreviewAudio,
 } from './preview';
 import type { LocalMediaMeta } from '../types';
 
@@ -118,5 +120,25 @@ describe('preview rendition (#83)', () => {
     const odd = previewDimensions(1001, 777);
     expect(odd.width % 2).toBe(0);
     expect(odd.height % 2).toBe(0);
+  });
+});
+
+describe('shouldDecodePreviewAudio byte cap (#161)', () => {
+  it('rejects files over the byte cap even when the duration is known', () => {
+    expect(
+      shouldDecodePreviewAudio(MAX_AUDIO_DECODE_BYTES + 1, 300)
+    ).toBe(false);
+    expect(shouldDecodePreviewAudio(MAX_AUDIO_DECODE_BYTES, 300)).toBe(true);
+  });
+
+  it('keeps the byte cap when the duration is unknown or zero', () => {
+    expect(
+      shouldDecodePreviewAudio(MAX_AUDIO_DECODE_BYTES + 1, 0)
+    ).toBe(false);
+  });
+
+  it('keeps the duration limit for known durations', () => {
+    expect(shouldDecodePreviewAudio(1, 600)).toBe(true);
+    expect(shouldDecodePreviewAudio(1, 601)).toBe(false);
   });
 });
