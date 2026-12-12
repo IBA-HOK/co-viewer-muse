@@ -604,7 +604,7 @@ export function parseMediaInput(raw: string): ParsedMedia | null {
 
   // YouTube
   const ytIdMatch = s.match(
-    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/
   );
   if (ytIdMatch) return { platform: 'youtube', videoId: ytIdMatch[1] };
 

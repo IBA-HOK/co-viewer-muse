@@ -55,3 +55,33 @@ describe('parseMediaInput URLs', () => {
     });
   });
 });
+
+describe('parseMediaInput YouTube ID boundaries', () => {
+  it('rejects YouTube URLs whose ID is longer than 11 characters', () => {
+    expect(
+      parseMediaInput('https://www.youtube.com/watch?v=dQw4w9WgXcQextra')
+    ).toBeNull();
+    expect(parseMediaInput('https://youtu.be/dQw4w9WgXcQextra')).toBeNull();
+    expect(
+      parseMediaInput('https://www.youtube.com/embed/dQw4w9WgXcQextra')
+    ).toBeNull();
+    expect(
+      parseMediaInput('https://www.youtube.com/shorts/dQw4w9WgXcQextra')
+    ).toBeNull();
+    expect(
+      parseMediaInput('https://www.youtube.com/v/dQw4w9WgXcQextra')
+    ).toBeNull();
+  });
+
+  it('still parses valid YouTube URLs with ID followed by a URL delimiter', () => {
+    expect(
+      parseMediaInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10')
+    ).toEqual({ platform: 'youtube', videoId: 'dQw4w9WgXcQ' });
+    expect(
+      parseMediaInput('https://youtu.be/dQw4w9WgXcQ?t=2')
+    ).toEqual({ platform: 'youtube', videoId: 'dQw4w9WgXcQ' });
+    expect(
+      parseMediaInput('https://www.youtube.com/embed/dQw4w9WgXcQ?start=5')
+    ).toEqual({ platform: 'youtube', videoId: 'dQw4w9WgXcQ' });
+  });
+});
