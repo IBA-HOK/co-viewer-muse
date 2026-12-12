@@ -439,6 +439,52 @@ describe('S2 Edge', () => {
     expect(r[0].title).toBe('Lockup Title');
   });
 
+  it('extractYouTubeResults ignores channel lockupViewModel', () => {
+    const html = `<script>ytInitialData = ${JSON.stringify({
+      contents: {
+        lockupViewModel: {
+          contentId: 'UC1234567890123456789012',
+          contentType: 'LOCKUP_CONTENT_TYPE_CHANNEL',
+          metadata: { lockupMetadataViewModel: { title: { content: 'Channel Name' } } },
+        },
+      },
+    })};</script>`;
+    expect(extractYouTubeResults(html)).toEqual([]);
+  });
+
+  it('extractYouTubeResults ignores playlist lockupViewModel', () => {
+    const html = `<script>ytInitialData = ${JSON.stringify({
+      contents: {
+        lockupViewModel: {
+          contentId: 'PL1234567890123456789012345678901234',
+          contentType: 'LOCKUP_CONTENT_TYPE_PLAYLIST',
+          metadata: { lockupMetadataViewModel: { title: { content: 'Playlist Name' } } },
+        },
+      },
+    })};</script>`;
+    expect(extractYouTubeResults(html)).toEqual([]);
+  });
+
+  it('extractYouTubeResults handles video lockupViewModel with contentType', () => {
+    const html = `<script>ytInitialData = ${JSON.stringify({
+      contents: {
+        lockupViewModel: {
+          contentId: 'dQw4w9WgXcQ',
+          contentType: 'LOCKUP_CONTENT_TYPE_VIDEO',
+          metadata: { lockupMetadataViewModel: { title: { content: 'Video Lockup Title' } } },
+          contentImage: {
+            thumbnailViewModel: { image: { sources: [{ url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg' }] } },
+          },
+        },
+      },
+    })};</script>`;
+    const r = extractYouTubeResults(html);
+    expect(r).toHaveLength(1);
+    expect(r[0].id).toBe('dQw4w9WgXcQ');
+    expect(r[0].title).toBe('Video Lockup Title');
+    expect(r[0].thumbnail).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg');
+  });
+
   it('abort signal prevents stale results', async () => {
     const invJson = [{ type: 'video', videoId: 'abc123', title: 'Hi', viewCount: 1, published: 1 }];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {

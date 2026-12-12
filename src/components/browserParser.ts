@@ -3,6 +3,9 @@ import { decodeHtmlEntities } from '../htmlEntities';
 
 export const PAGE_SIZE = 30;
 
+const LOCKUP_CONTENT_TYPE_VIDEO = 'LOCKUP_CONTENT_TYPE_VIDEO';
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
 export interface SearchResult {
   id: string;
   title: string;
@@ -148,6 +151,7 @@ export function extractYouTubeResults(html: string): SearchResult[] {
           contentId?: string;
           videoId?: string;
           id?: string;
+          contentType?: string;
           title?: { content?: string; simpleText?: string };
           metadata?: {
             lockupMetadataViewModel?: {
@@ -165,12 +169,19 @@ export function extractYouTubeResults(html: string): SearchResult[] {
       | undefined;
     if (lm && typeof lm === 'object') {
       const raw = lm as Record<string, unknown>;
+      const contentType = typeof raw.contentType === 'string' ? raw.contentType : '';
       const id =
         (typeof raw.contentId === 'string' && raw.contentId) ||
         (typeof raw.videoId === 'string' && raw.videoId) ||
         (typeof raw.id === 'string' && raw.id) ||
         '';
-      if (typeof id === 'string' && id) {
+      const isVideo =
+        typeof id === 'string' &&
+        id.length > 0 &&
+        (contentType
+          ? contentType === LOCKUP_CONTENT_TYPE_VIDEO
+          : YOUTUBE_VIDEO_ID_RE.test(id));
+      if (isVideo) {
         if (seen.has(id)) return;
         seen.add(id);
         const title =
