@@ -96,6 +96,24 @@ describe('useLocalFilePlayer · load and playback', () => {
     expect(latest!.ready).toBe(true);
   });
 
+  it('reports position readiness after loadedmetadata', () => {
+    const { video } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+    expect(latest!.isPositionReady()).toBe(false);
+
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    expect(latest!.isPositionReady()).toBe(true);
+  });
+
+  it('reports position readiness on error so the stopped state can be published', () => {
+    const { video } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+    expect(latest!.isPositionReady()).toBe(false);
+
+    act(() => video.dispatchEvent(new Event('error')));
+    expect(latest!.isPositionReady()).toBe(true);
+  });
+
   it('does not load when no file is selected yet', () => {
     const { video, resolveUrl } = mountHook();
     act(() => latest!.loadMedia('missing-id'));

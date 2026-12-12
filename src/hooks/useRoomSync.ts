@@ -955,13 +955,15 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     if (!controller) return;
     if (!shouldEmitSyncPingRef.current()) return;
     const media = resolveCurrentMedia();
-    if (media?.platform === 'youtube') {
-      // A YouTube player that is still loading (or was just switched) reports
-      // 0s / paused until the new position is known. Broadcasting that sample
-      // would rewind or pause every guest, so wait for the first real state.
-      if (controller.isPositionReady) {
-        if (!controller.isPositionReady()) return;
-      } else if (
+    // A player that is still loading (or was just switched) reports a
+    // placeholder 0s / paused position. Broadcasting that sample would rewind
+    // or pause every guest, so wait for the first real state. This applies to
+    // every platform that exposes `isPositionReady`; a rebuffer after playback
+    // started keeps it true and still pings (issue #76).
+    if (controller.isPositionReady) {
+      if (!controller.isPositionReady()) return;
+    } else if (media?.platform === 'youtube') {
+      if (
         controller.isBuffering?.() ||
         (controller.getCurrentTime() === 0 && !controller.getIsPlaying())
       ) {

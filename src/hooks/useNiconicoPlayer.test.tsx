@@ -98,6 +98,19 @@ afterEach(() => {
 });
 
 describe('useNiconicoPlayer · playerStatusChange', () => {
+  it('reports position readiness only after loadComplete, through rebuffering', () => {
+    const { result, emitEvent, emitPlayerStatus } = mountHook();
+
+    expect(result.current.isPositionReady()).toBe(false);
+
+    emitEvent('loadComplete');
+    expect(result.current.isPositionReady()).toBe(true);
+
+    emitPlayerStatus(STATUS.PLAYING);
+    emitPlayerStatus(STATUS.BUFFERING);
+    expect(result.current.isPositionReady()).toBe(true);
+  });
+
   it('tracks BUFFERING without broadcasting a PAUSE and keeps the play intent', () => {
     const { result, onLocalEvent, emitPlayerStatus } = mountHook();
 

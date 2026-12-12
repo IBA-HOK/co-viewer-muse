@@ -66,6 +66,9 @@ export function useLocalFilePlayer(
   const [endedSuppressed, setEndedSuppressed] = useState(false);
 
   const loadedKeyRef = useRef<string | null>(null);
+  // False until the media reports loadedmetadata / canplay (or errors). While
+  // false, currentTime is a placeholder and must not be broadcast by sync.
+  const positionReadyRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const pendingPlayRef = useRef(false);
   const mountedRef = useRef(true);
@@ -181,6 +184,7 @@ export function useLocalFilePlayer(
 
     const onLoadedMetadata = () => {
       if (!mountedRef.current) return;
+      positionReadyRef.current = true;
       setReady(true);
       setError(null);
       const pending = pendingSeekRef.current;
@@ -222,6 +226,7 @@ export function useLocalFilePlayer(
 
     const onCanPlay = () => {
       if (!mountedRef.current) return;
+      positionReadyRef.current = true;
       setReady(true);
       // Playback is usable; user play / pause is no longer a load echo.
       clearLoadSuppression();
@@ -291,6 +296,9 @@ export function useLocalFilePlayer(
 
     const onError = () => {
       if (!mountedRef.current) return;
+      // An error is a definitive stopped state; publish it so guests are not
+      // left waiting for a position that will never arrive.
+      positionReadyRef.current = true;
       setReady(false);
       setError(describeMediaError(el));
     };
@@ -332,6 +340,7 @@ export function useLocalFilePlayer(
       const url = optsRef.current.resolveUrl(videoId);
       if (!el || !url) {
         loadedKeyRef.current = null;
+        positionReadyRef.current = false;
         setReady(false);
         setError(null);
         setEndedSuppressed(false);
@@ -363,6 +372,7 @@ export function useLocalFilePlayer(
         isSameVideoSwap &&
         ((!el.paused && !el.ended) || lastKnownPlayingRef.current);
       loadedKeyRef.current = key;
+      positionReadyRef.current = false;
       setReady(false);
       setError(null);
       setEndedSuppressed(false);
@@ -461,6 +471,8 @@ export function useLocalFilePlayer(
     return seekingRef.current || el.readyState < 3;
   }, []);
 
+  const isPositionReady = useCallback(() => positionReadyRef.current, []);
+
   const getSeekRecoveryMs = useCallback(() => {
     const measuredAt = seekRecoveryAtRef.current;
     if (!measuredAt || Date.now() - measuredAt > SEEK_RECOVERY_TTL_MS) return 0;
@@ -495,6 +507,7 @@ export function useLocalFilePlayer(
     seekTo,
     getCurrentTime,
     getIsPlaying,
+    isPositionReady,
     isBuffering,
     getSeekRecoveryMs,
     setVolume,

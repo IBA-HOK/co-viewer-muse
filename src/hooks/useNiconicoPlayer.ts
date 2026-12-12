@@ -178,6 +178,10 @@ export function useNiconicoPlayer(
   const currentTimeRef = useRef(0); // seconds
   const isPlayingRef = useRef(false);
   const bufferingRef = useRef(false);
+  // False until the embed confirms the loaded media (loadComplete). While
+  // false, getCurrentTime()/getIsPlaying() are placeholders, so the sync layer
+  // must not broadcast them to guests.
+  const positionReadyRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const shouldPlayRef = useRef(false);
   // Play intent captured when the embed reports an error. The error handler
@@ -224,6 +228,7 @@ export function useNiconicoPlayer(
       switch (data.eventName) {
         case 'loadComplete':
           setReady(true);
+          positionReadyRef.current = true;
           // The embed finished its handshake/load; a stale BUFFERING flag would
           // suppress drift correction forever.
           bufferingRef.current = false;
@@ -283,6 +288,9 @@ export function useNiconicoPlayer(
           playIntentOnErrorRef.current = wasPlaying;
           isPlayingRef.current = false;
           bufferingRef.current = false;
+          // An errored embed has a definite stopped state; let the room publish
+          // it so guests do not stay stuck waiting for a position.
+          positionReadyRef.current = true;
           // Only a playing -> error transition is a pause. Repeated errors (or
           // an error before playback started) must not emit another PAUSE.
           if (wasPlaying) {
@@ -318,6 +326,7 @@ export function useNiconicoPlayer(
     }
     setError(null);
     setReady(false);
+    positionReadyRef.current = false;
     currentTimeRef.current = 0;
     isPlayingRef.current = false;
     bufferingRef.current = true;
@@ -382,6 +391,7 @@ export function useNiconicoPlayer(
   }, []);
   const getCurrentTime = useCallback(() => currentTimeRef.current, []);
   const getIsPlaying = useCallback(() => isPlayingRef.current, []);
+  const isPositionReady = useCallback(() => positionReadyRef.current, []);
   const isBuffering = useCallback(() => bufferingRef.current, []);
   const setVolume = useCallback((volume: number) => {
     const v = Math.max(0, Math.min(100, Math.round(volume)));
@@ -426,6 +436,7 @@ export function useNiconicoPlayer(
     seekTo,
     getCurrentTime,
     getIsPlaying,
+    isPositionReady,
     isBuffering,
     setVolume,
     getVolume,

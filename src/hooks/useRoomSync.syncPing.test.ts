@@ -273,6 +273,19 @@ describe('useRoomSync · SYNC_PING with the Niconico player buffering', () => {
       });
     };
 
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: NICO_ORIGIN,
+          data: {
+            sourceConnectorType: 0,
+            playerId,
+            eventName: 'loadComplete',
+          },
+        })
+      );
+    });
+
     emitPlayerStatus(STATUS.PLAYING);
     emitPlayerStatus(STATUS.BUFFERING);
     expect(nico!.getIsPlaying()).toBe(true);
@@ -358,6 +371,45 @@ describe('useRoomSync · SYNC_PING media identity', () => {
       videoId: 'abc123def45',
     });
   });
+
+  it.each(['niconico', 'local'] as const)(
+    'does not broadcast a host ping while a %s controller has no confirmed position',
+    (platform) => {
+      let positionReady = false;
+      const controller: PlayerController = {
+        ...makeController(false),
+        isPositionReady: vi.fn(() => positionReady),
+        isBuffering: vi.fn(() => true),
+        getCurrentTime: vi.fn(() => 0),
+        getIsPlaying: vi.fn(() => false),
+      };
+      const { result, broadcast } = mountHost(controller, () => true);
+
+      act(() => {
+        result.current.localLoadMedia(
+          platform,
+          platform === 'niconico' ? 'sm9' : 'local-id-1'
+        );
+      });
+      broadcast.mockClear();
+
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(syncPings(broadcast)).toHaveLength(0);
+
+      positionReady = true;
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+      const pings = syncPings(broadcast);
+      expect(pings).toHaveLength(1);
+      expect(pings[0]).toMatchObject({
+        platform,
+        buffering: true,
+      });
+    }
+  );
 
   function mountGuest(controller: PlayerController) {
     const broadcast = vi.fn();
