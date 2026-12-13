@@ -36,6 +36,7 @@ import {
 } from './nicknameBroadcast';
 import JoinModal from './components/JoinModal';
 import InviteQRModal from './components/InviteQRModal';
+import { copyTextToClipboard } from './clipboard';
 import {
   MAX_CHAT_NAME_LENGTH,
   parseMediaInput,
@@ -138,6 +139,7 @@ export default function App() {
   const [joined, setJoined] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteCopyError, setInviteCopyError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [joinInput, setJoinInput] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -442,13 +444,15 @@ export default function App() {
   }, [transport.roomId]);
 
   const copyInvite = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setInviteCopied(true);
-      window.setTimeout(() => setInviteCopied(false), 2000);
-    } catch {
+    setInviteCopyError(null);
+    const copied = await copyTextToClipboard(inviteUrl);
+    if (!copied) {
       setInviteCopied(false);
+      setInviteCopyError('コピーできませんでした。QR のURLを選択してコピーしてください');
+      return;
     }
+    setInviteCopied(true);
+    window.setTimeout(() => setInviteCopied(false), 2000);
   }, [inviteUrl]);
 
   const handleJoinConfirm = useCallback(() => {
@@ -1635,6 +1639,11 @@ export default function App() {
                   >
                     {inviteCopied ? 'COPIED' : 'INVITE'}
                   </button>
+                  {inviteCopyError && !qrOpen && (
+                    <p role="alert" className="nothing-mono basis-full text-[10px] leading-relaxed text-[var(--nothing-red)]">
+                      {inviteCopyError}
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => setQrOpen(true)}
@@ -1899,7 +1908,11 @@ export default function App() {
           open={qrOpen}
           inviteUrl={inviteUrl}
           copied={inviteCopied}
-          onClose={() => setQrOpen(false)}
+          copyError={inviteCopyError}
+          onClose={() => {
+            setQrOpen(false);
+            setInviteCopyError(null);
+          }}
           onCopy={copyInvite}
         />
       </div>

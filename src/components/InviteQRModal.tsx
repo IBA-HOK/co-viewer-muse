@@ -5,11 +5,12 @@ interface InviteQRModalProps {
   open: boolean;
   inviteUrl: string;
   copied: boolean;
+  copyError?: string | null;
   onClose: () => void;
   onCopy: () => void;
 }
 
-export default function InviteQRModal({ open, inviteUrl, copied, onClose, onCopy }: InviteQRModalProps) {
+export default function InviteQRModal({ open, inviteUrl, copied, copyError, onClose, onCopy }: InviteQRModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -57,6 +58,11 @@ export default function InviteQRModal({ open, inviteUrl, copied, onClose, onCopy
           <p className="nothing-mono break-all border border-[var(--nothing-border)] bg-black px-2.5 py-2 text-[11px] leading-relaxed text-[var(--nothing-text-muted)]">
             {inviteUrl}
           </p>
+          {copyError && (
+            <p role="alert" className="nothing-mono text-[10px] leading-relaxed text-[var(--nothing-red)]">
+              {copyError}
+            </p>
+          )}
           <div className="flex gap-1.5">
             <button
               type="button"
