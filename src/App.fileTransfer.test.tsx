@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
     localTransfer?: FileTransferStatus | null;
     localTransferEnabled?: boolean;
     localFileUrl?: string | null;
+    onDismissLocalTransfer?: () => void;
   } | null,
   localFilePanelProps: null as unknown as {
     onAddFile?: (file: File, meta: LocalMediaMeta) => void;
@@ -62,6 +63,7 @@ vi.mock('./hooks/useFileTransfer', () => ({
       prefetchStatus: { phase: 'idle' },
       retry: vi.fn(),
       cancel: vi.fn(),
+      dismiss: vi.fn(),
     };
   },
 }));
@@ -264,6 +266,49 @@ describe('App · file transfer follows the selected sync transport', () => {
       message:
         'ファイルが大きすぎるため自動受信できません。各自の端末でファイルを選択してください。',
     });
+  });
+
+  it('dismisses the too-large fallback once a preview file is selected', () => {
+    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+    mocks.peerTransport = makeTransport('star', true, false);
+
+    render(<App />);
+    expect(mocks.peerOptions).not.toBeNull();
+
+    const meta = tooLargeMeta();
+    act(() => {
+      mocks.peerOptions!.onConnected?.(false);
+    });
+    act(() => {
+      mocks.peerOptions!.onMessage(localQueueMessage(meta), 'host-1');
+    });
+
+    expect(mocks.playerProps?.localTransfer).toMatchObject({
+      phase: 'error',
+      fallbackToManual: true,
+    });
+
+    const options = mocks.transferOptions[mocks.transferOptions.length - 1];
+    act(() => {
+      options.onFileReceived(
+        'aaaaaaaa',
+        new File(['preview'], meta.fileName, { type: meta.mimeType }),
+        meta
+      );
+    });
+
+    expect(mocks.playerProps?.localFileUrl).toBeTruthy();
+    expect(mocks.playerProps?.localTransfer).toMatchObject({
+      phase: 'error',
+      fallbackToManual: true,
+    });
+
+    act(() => {
+      mocks.playerProps!.onDismissLocalTransfer!();
+    });
+
+    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
+    expect(mocks.playerProps?.localFileUrl).toBeTruthy();
   });
 
   it('does not create a too-large receive error for the MQTT host', async () => {

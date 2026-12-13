@@ -950,6 +950,15 @@ export default function App() {
     // limit must not produce a receive error in either case.
     if (!fileTransferEnabled || transport.isHost) return { phase: 'idle' as const };
     if (currentLocalTooLarge && currentLocalItem?.local) {
+      // A selected preview can dismiss the synthesized too-large error even
+      // though there is no transfer to cancel. Keep showing the manual fallback
+      // while the file is still unselected.
+      if (
+        currentLocalEntry &&
+        dismissedTransferVideoId === currentLocalItem.videoId
+      ) {
+        return { phase: 'idle' as const };
+      }
       return {
         phase: 'error' as const,
         videoId: currentLocalItem.videoId,
@@ -965,8 +974,10 @@ export default function App() {
     if (status.videoId !== currentLocalItem?.videoId) return null;
     return status;
   }, [
+    currentLocalEntry,
     currentLocalItem,
     currentLocalTooLarge,
+    dismissedTransferVideoId,
     fileTransferEnabled,
     fileTransfer.status,
     transport.isHost,

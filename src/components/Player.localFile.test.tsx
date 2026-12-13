@@ -327,7 +327,7 @@ describe('Player · local file', () => {
       retryable: false,
       fallbackToManual: true,
     };
-    renderPlayer({
+    const { rerender, props } = renderPlayer({
       localFileUrl: 'blob:preview',
       localTransferEnabled: true,
       localTransfer: status,
@@ -335,10 +335,15 @@ describe('Player · local file', () => {
       onCancelLocalTransfer,
     });
     expect(screen.getByTestId('local-file-video')).toBeTruthy();
+    expect(screen.getByTestId('local-transfer-error')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '再試行' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '閉じる' }));
     expect(onDismissLocalTransfer).toHaveBeenCalledTimes(1);
     expect(onCancelLocalTransfer).not.toHaveBeenCalled();
+
+    rerender(<Player {...props} localTransfer={{ phase: 'idle' }} />);
+    expect(screen.queryByTestId('local-transfer-error')).toBeNull();
+    expect(screen.getByTestId('local-file-video')).toBeTruthy();
   });
 
   it('hides the cancelled transfer overlay after dismiss returns it to idle', () => {
