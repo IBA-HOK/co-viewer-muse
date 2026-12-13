@@ -510,6 +510,14 @@ function LocalFileInner(props: PlayerProps) {
   });
 
   const audioOnly = !!props.driveMode && !!props.audioOnly && !!props.isHost;
+  // An error / pending notice needs a visible panel even in AUDIO ONLY, where
+  // the video surface is collapsed. The video element itself stays hidden.
+  const hasVisibleNotice = !!(
+    local.error ||
+    props.localError ||
+    props.localPending
+  );
+  const collapsedAudioOnly = audioOnly && !hasVisibleNotice;
   const streamingStatus =
     props.localTransfer?.phase === 'streaming' ? props.localTransfer : null;
   const failedTransfer =
@@ -542,9 +550,9 @@ function LocalFileInner(props: PlayerProps) {
   return (
     <div
       className={`relative bg-black ${
-        props.isFullscreen && !audioOnly
+        props.isFullscreen && !collapsedAudioOnly
           ? 'h-full w-full'
-          : audioOnly
+          : collapsedAudioOnly
             ? 'h-0 w-0 overflow-hidden'
             : 'w-full aspect-video'
       }`}
@@ -631,7 +639,7 @@ function LocalFileInner(props: PlayerProps) {
         </div>
       )}
 
-      {!audioOnly && (props.localPending || props.localError) && (
+      {(props.localPending || props.localError) && (
         <div
           className="absolute left-2 top-2 z-30 w-[calc(100%-1rem)] max-w-md space-y-2 text-left"
           data-testid="local-file-status"

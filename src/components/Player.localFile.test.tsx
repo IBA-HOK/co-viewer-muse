@@ -185,6 +185,30 @@ describe('Player · local file', () => {
     expect(screen.getByText(/AUDIO ONLY/)).toBeTruthy();
   });
 
+  it('shows a decode error and reselect affordance in audio-only drive mode', () => {
+    const { onSelectLocalFile } = renderPlayer({
+      isHost: true,
+      driveMode: true,
+      audioOnly: true,
+      localFileUrl: 'blob:selected',
+    });
+
+    const video = screen.getByTestId('local-file-video');
+    // The video surface stays collapsed, but its panel must open for the error.
+    expect(video.className).toContain('h-0');
+    fireEvent.error(video);
+
+    expect(screen.getByText(/ファイルを再生できませんでした/)).toBeTruthy();
+    expect(screen.getByTestId('local-file-reselect')).toBeTruthy();
+    expect(video.parentElement?.className).not.toContain('h-0');
+
+    const file = new File(['abc'], 'other.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByTestId('local-file-reselect'), {
+      target: { files: [file] },
+    });
+    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
+  });
+
   it('shows the host transfer wait state instead of a file picker', () => {
     renderPlayer({
       localTransferEnabled: true,
