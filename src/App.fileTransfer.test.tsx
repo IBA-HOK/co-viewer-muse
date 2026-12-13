@@ -16,11 +16,6 @@ const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
   sendTo: vi.fn(),
   peerTransport: null as unknown as Record<string, unknown>,
-  mqttTransport: null as unknown as Record<string, unknown>,
-  mqttOptions: null as unknown as {
-    enabled?: boolean;
-    onMessage?: (msg: SyncMessage, fromPeerId: string) => void;
-  },
   peerOptions: null as unknown as {
     onMessage: (msg: SyncMessage, fromPeerId: string) => void;
     onConnected?: (host: boolean) => void;
@@ -44,13 +39,6 @@ vi.mock('./hooks/usePeer', () => ({
   }) => {
     mocks.peerOptions = options;
     return mocks.peerTransport;
-  },
-}));
-
-vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: (options: { enabled?: boolean }) => {
-    mocks.mqttOptions = options;
-    return mocks.mqttTransport;
   },
 }));
 
@@ -109,17 +97,12 @@ vi.mock('./components/InviteQRModal', () => ({ default: () => null }));
 
 import App from './App';
 
-function makeTransport(
-  topology: 'star' | 'bus',
-  connected = true,
-  isHost = true
-) {
+function makeTransport(connected = true, isHost = true) {
   return {
     isHost,
     myId: isHost ? 'host-1' : 'guest-1',
     roomId: isHost ? 'room-1' : 'host-1',
     connected,
-    topology,
     broadcast: mocks.broadcast,
     sendTo: mocks.sendTo,
     reconnect: vi.fn(),
@@ -168,8 +151,7 @@ async function addHostLocalFile(meta: LocalMediaMeta) {
   });
 }
 
-describe('App · file transfer follows the selected sync transport', () => {
-  const originalTransport = import.meta.env.VITE_TRANSPORT;
+describe('App · file transfer', () => {
 
   beforeEach(() => {
     localStorage.setItem('co-viewer:nickname', 'Host');
@@ -180,11 +162,8 @@ describe('App · file transfer follows the selected sync transport', () => {
     mocks.transferOptions = [];
     mocks.playerProps = null;
     mocks.localFilePanelProps = null;
-    mocks.mqttOptions = null;
     mocks.peerOptions = null;
-    mocks.peerTransport = makeTransport('star');
-    mocks.mqttTransport = makeTransport('bus', false);
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'mqtt';
+    mocks.peerTransport = makeTransport();
   });
 
   afterEach(() => {
@@ -193,33 +172,9 @@ describe('App · file transfer follows the selected sync transport', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = originalTransport;
   });
 
-  it('enables file transfer after MQTT falls back to the PeerJS star transport', () => {
-    render(<App />);
-
-    act(() => {
-      vi.advanceTimersByTime(5_000);
-    });
-
-    expect(mocks.mqttOptions?.enabled).toBe(false);
-    expect(latestTransferEnabled()).toBe(true);
-    // The host holds the file itself, so it never shows the receive UI.
-    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
-  });
-
-  it('keeps file transfer disabled while MQTT is connected on the bus', () => {
-    mocks.mqttTransport = makeTransport('bus', true);
-
-    render(<App />);
-
-    expect(latestTransferEnabled()).toBe(false);
-    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
-  });
-
-  it('keeps file transfer enabled for the PeerJS star transport', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+  it('keeps file transfer enabled', () => {
 
     render(<App />);
 
@@ -228,8 +183,7 @@ describe('App · file transfer follows the selected sync transport', () => {
     expect(mocks.playerProps?.localTransferEnabled).toBe(false);
   });
 
-  it('does not create a too-large receive error for the PeerJS host', async () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
+  it('does not create a too-large receive error for the host', async () => {
 
     render(<App />);
     expect(mocks.peerOptions).not.toBeNull();
@@ -243,9 +197,8 @@ describe('App · file transfer follows the selected sync transport', () => {
     expect(mocks.playerProps?.localTransferEnabled).toBe(false);
   });
 
-  it('shows a too-large distribution error for a PeerJS guest', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
-    mocks.peerTransport = makeTransport('star', true, false);
+  it('shows a too-large distribution error for a guest', () => {
+    mocks.peerTransport = makeTransport(true, false);
 
     render(<App />);
     expect(mocks.peerOptions).not.toBeNull();
@@ -267,8 +220,7 @@ describe('App · file transfer follows the selected sync transport', () => {
   });
 
   it('dismisses the too-large error once a preview file is received', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
-    mocks.peerTransport = makeTransport('star', true, false);
+    mocks.peerTransport = makeTransport(true, false);
 
     render(<App />);
     expect(mocks.peerOptions).not.toBeNull();
@@ -307,37 +259,8 @@ describe('App · file transfer follows the selected sync transport', () => {
     expect(mocks.playerProps?.localFileUrl).toBeTruthy();
   });
 
-  it('does not create a too-large receive error for the MQTT host', async () => {
-    mocks.mqttTransport = makeTransport('bus', true);
-
-    render(<App />);
-
-    await addHostLocalFile(tooLargeMeta());
-
-    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
-    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
-  });
-
-  it('does not create a too-large receive error for an MQTT guest', () => {
-    mocks.mqttTransport = makeTransport('bus', true, false);
-
-    render(<App />);
-    expect(mocks.mqttOptions).not.toBeNull();
-
-    act(() => {
-      mocks.mqttOptions!.onMessage!(
-        localQueueMessage(tooLargeMeta()),
-        'host-1'
-      );
-    });
-
-    expect(mocks.playerProps?.localTransfer).toEqual({ phase: 'idle' });
-    expect(mocks.playerProps?.localTransferEnabled).toBe(false);
-  });
-
   it('does not request state when a background prefetch finishes receiving', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
-    mocks.peerTransport = makeTransport('star', true, false);
+    mocks.peerTransport = makeTransport(true, false);
 
     render(<App />);
     expect(mocks.peerOptions).not.toBeNull();
@@ -405,8 +328,7 @@ describe('App · file transfer follows the selected sync transport', () => {
   });
 
   it('drops the streaming local-file entry when the transfer hook ends the stream', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
-    mocks.peerTransport = makeTransport('star', true, false);
+    mocks.peerTransport = makeTransport(true, false);
 
     render(<App />);
     expect(mocks.peerOptions).not.toBeNull();

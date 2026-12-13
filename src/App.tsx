@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePeer as usePeerHook } from './hooks/usePeer';
-import { useMqttTransport } from './transport/mqtt';
-import { getTransportKind, type TransportKind } from './transport/types';
 import { useRoomSync } from './hooks/useRoomSync';
 import { useVoiceChat } from './hooks/useVoiceChat';
 import { Player } from './components/Player';
@@ -40,7 +38,6 @@ import {
   parseMediaInput,
   type LocalMediaMeta,
   type Role,
-  type SyncMessage,
 } from './types';
 
 export { NICKNAME_BROADCAST_DELAY_MS, scheduleNicknameBroadcast } from './nicknameBroadcast';
@@ -184,102 +181,31 @@ export default function App() {
     } catch {}
   }, [activeView]);
 
-  const transportKind = getTransportKind();
-
-  // Only the sync transport currently driving roomSync may mutate room state.
-  // PeerJS stays alive for voice in MQTT mode, and MQTT may still deliver
-  // retained messages, so callback routing is gated by this ref.
-  const selectedSyncTransportRef = useRef<TransportKind>('peerjs');
-  const mqttFallbackRef = useRef(false);
-  const [mqttFallback, setMqttFallback] = useState(false);
-  mqttFallbackRef.current = mqttFallback;
-
   const roomSyncRef = useRef<ReturnType<typeof useRoomSync> | null>(null);
-  const handlePeerMessage = useCallback((msg: SyncMessage, fromPeerId: string) => {
-    if (selectedSyncTransportRef.current !== 'peerjs') return;
-    roomSyncRef.current?.handleIncoming(msg, fromPeerId);
-  }, []);
-  const handleMqttMessage = useCallback((msg: SyncMessage, fromPeerId: string) => {
-    if (selectedSyncTransportRef.current !== 'mqtt') return;
-    roomSyncRef.current?.handleIncoming(msg, fromPeerId);
-  }, []);
 
-  // Initialize MQTT before PeerJS: in MQTT mode the PeerJS id is the MQTT
-  // transport id, so sync, presence and voice all share one participant id.
-  const mqttTransport = useMqttTransport({
+  // PeerJS star topology: guests connect to the host, which relays sync
+  // messages and distributes local files over a dedicated DataConnection.
+  const transport = usePeerHook({
     roomIdFromUrl,
     displayName: confirmedNickname,
-    enabled: transportKind === 'mqtt' && !mqttFallback,
-    onMessage: handleMqttMessage,
+    onMessage: (msg, fromPeerId) => {
+      roomSyncRef.current?.handleIncoming(msg, fromPeerId);
+    },
     onGuestConnected: (peerId, name) => {
-      if (selectedSyncTransportRef.current !== 'mqtt') return;
       roomSyncRef.current?.onGuestJoined(peerId, name);
     },
     onGuestDisconnected: (peerId) => {
-      if (selectedSyncTransportRef.current !== 'mqtt') return;
       roomSyncRef.current?.onGuestLeft(peerId);
     },
     onHostDisconnected: () => {
-      if (selectedSyncTransportRef.current !== 'mqtt') return;
       roomSyncRef.current?.onHostLost();
     },
     onConnected: (host) => {
       if (host) return;
-      // mqtt.connect flips its connected state in the same tick as this
-      // callback, so the selection ref can still point at PeerJS for the
-      // current render. An enabled, non-fallback MQTT transport is the
-      // selected sync path; keep the initial REQUEST_STATE intact.
-      if (selectedSyncTransportRef.current !== 'mqtt') {
-        if (transportKind !== 'mqtt' || mqttFallbackRef.current) return;
-      }
       roomSyncRef.current?.onGuestReady();
     },
   });
-
-  const peerTransport = usePeerHook({
-    roomIdFromUrl,
-    // MQTT mode keeps PeerJS only for voice. Reusing the MQTT id makes
-    // roomSync.myId/vcPeers and the PeerJS call/call-receive ids identical.
-    peerId: transportKind === 'mqtt' ? mqttTransport.myId ?? undefined : undefined,
-    displayName: confirmedNickname,
-    onMessage: handlePeerMessage,
-    onGuestConnected: (peerId, name) => {
-      if (selectedSyncTransportRef.current !== 'peerjs') return;
-      roomSyncRef.current?.onGuestJoined(peerId, name);
-    },
-    onGuestDisconnected: (peerId) => {
-      if (selectedSyncTransportRef.current !== 'peerjs') return;
-      roomSyncRef.current?.onGuestLeft(peerId);
-    },
-    onHostDisconnected: () => {
-      if (selectedSyncTransportRef.current !== 'peerjs') return;
-      roomSyncRef.current?.onHostLost();
-    },
-    onConnected: (host) => {
-      if (host) return;
-      if (selectedSyncTransportRef.current !== 'peerjs') return;
-      roomSyncRef.current?.onGuestReady();
-    },
-  });
-
-  useEffect(() => {
-    if (transportKind !== 'mqtt' || mqttFallback) return;
-    if (mqttTransport.connected) return;
-    const t = window.setTimeout(() => {
-      if (!mqttTransport.connected) {
-        console.warn('[transport] MQTT fallback to peerjs');
-        setMqttFallback(true);
-      }
-    }, 5000);
-    return () => window.clearTimeout(t);
-  }, [transportKind, mqttTransport.connected, mqttFallback]);
-
-  const transport = useMemo(() => {
-    if (transportKind === 'mqtt' && !mqttFallback && mqttTransport.connected) return mqttTransport;
-    return peerTransport;
-  }, [transportKind, mqttFallback, mqttTransport, peerTransport]);
-
-  selectedSyncTransportRef.current = transport === mqttTransport ? 'mqtt' : 'peerjs';
+  const peerTransport = transport;
 
   const roomSync = useRoomSync({
     isHost: transport.isHost,
@@ -288,10 +214,6 @@ export default function App() {
     myName: confirmedNickname,
     broadcast: transport.broadcast,
     sendTo: transport.sendTo,
-    // MQTT (bus) delivers guest commands directly to every subscriber, so the
-    // host must not re-publish them. PeerJS (star, including the MQTT fallback)
-    // still needs the host relay.
-    relayGuestCommands: (transport.topology ?? 'star') === 'star',
     hostPeerId: transport.roomId,
     // While the tab is hidden (or a background PAUSE is being suppressed), the
     // player may be paused locally by the browser. Do not publish that as the
@@ -408,7 +330,7 @@ export default function App() {
     prevTimeRef.current = roomSync.currentTime;
   }, [roomSync.isPlaying, roomSync.currentTime]);
 
-  // Voice mesh stays on PeerJS even when sync transport is MQTT (hybrid).
+  // Voice mesh over PeerJS media connections.
   const voiceChat = useVoiceChat({
     peer: peerTransport,
     roomSync,
@@ -595,13 +517,6 @@ export default function App() {
     ? localFileState.files.get(nextLocalItem.videoId)
     : undefined;
 
-  /**
-   * File distribution needs a binary side channel. The selected star transport
-   * (PeerJS, including the MQTT fallback) has one; the MQTT bus does not, so
-   * local files cannot be distributed there at all.
-   */
-  const fileTransferEnabled = (transport.topology ?? 'star') === 'star';
-
   const hasLocalFile = useCallback((videoId: string) => {
     // A streaming preview / MSE entry has `file: null`: it is not yet the
     // verified full-quality copy, so the full transfer must still be accepted.
@@ -764,7 +679,7 @@ export default function App() {
   );
 
   const fileTransfer = useFileTransfer({
-    enabled: fileTransferEnabled,
+    enabled: true,
     isHost: transport.isHost,
     myId: transport.myId,
     hostPeerId: transport.roomId,
@@ -816,10 +731,9 @@ export default function App() {
     currentLocalItem.local.sizeBytes > getMaxTransferBytes();
 
   const localTransferStatus = useMemo(() => {
-    // Auto-receive only applies to guests on the star transport. The host holds
-    // the file itself and the MQTT bus has no binary side channel, so the size
-    // limit must not produce a receive error in either case.
-    if (!fileTransferEnabled || transport.isHost) return { phase: 'idle' as const };
+    // Auto-receive only applies to guests. The host holds the file itself, so
+    // the size limit must not produce a receive error there.
+    if (transport.isHost) return { phase: 'idle' as const };
     if (currentLocalTooLarge && currentLocalItem?.local) {
       // A dismissed prompt hides the synthesized too-large error even though
       // there is no transfer to cancel.
@@ -846,7 +760,6 @@ export default function App() {
     currentLocalItem,
     currentLocalTooLarge,
     dismissedTransferVideoId,
-    fileTransferEnabled,
     fileTransfer.status,
     transport.isHost,
   ]);
@@ -1326,9 +1239,7 @@ export default function App() {
               localMatch={currentLocalEntry?.match ?? null}
               localResolveUrl={resolveLocalUrl}
               localTransfer={localTransferStatus}
-              localDistributionEnabled={fileTransferEnabled}
               localTransferEnabled={
-                fileTransferEnabled &&
                 !transport.isHost &&
                 !currentLocalTooLarge &&
                 dismissedTransferVideoId !== currentLocalItem?.videoId &&
@@ -1403,12 +1314,7 @@ export default function App() {
                 <LocalFilePanel
                   canQueue={roomSync.canQueue}
                   canUpload={
-                    fileTransferEnabled && transport.isHost && roomSync.canQueue
-                  }
-                  uploadDisabledReason={
-                    fileTransferEnabled
-                      ? undefined
-                      : 'この接続方式ではローカルファイルを配布できません。'
+                    transport.isHost && roomSync.canQueue
                   }
                   onAddFile={handleAddLocalFile}
                 />
@@ -1688,12 +1594,7 @@ export default function App() {
               <LocalFilePanel
                 canQueue={roomSync.canQueue}
                 canUpload={
-                  fileTransferEnabled && transport.isHost && roomSync.canQueue
-                }
-                uploadDisabledReason={
-                  fileTransferEnabled
-                    ? undefined
-                    : 'この接続方式ではローカルファイルを配布できません。'
+                  transport.isHost && roomSync.canQueue
                 }
                 onAddFile={handleAddLocalFile}
               />

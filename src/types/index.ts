@@ -416,7 +416,7 @@ function isParticipants(value: unknown): value is Participant[] {
 }
 
 /**
- * Runtime validation for messages received from untrusted transports (MQTT is
+ * Runtime validation for messages received from untrusted peers (the broker is
  * a public broker, and PeerJS data can be sent by any connected peer). A
  * message may carry extra fields, but every field required by its type must be
  * present and correctly typed. Optional fields, when specified, are validated

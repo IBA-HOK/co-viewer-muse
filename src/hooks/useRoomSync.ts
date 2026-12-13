@@ -39,14 +39,7 @@ export interface UseRoomSyncOptions {
   broadcast: (msg: SyncMessage) => void;
   sendTo: (peerId: string, msg: SyncMessage) => void;
   /**
-   * Whether the host must re-broadcast guest-originated commands. True for a
-   * star transport (PeerJS) where guests only reach the host; false for a bus
-   * (MQTT) where every publish already reaches every subscriber.
-   * Defaults to true for backward compatibility.
-   */
-  relayGuestCommands?: boolean;
-  /**
-   * Transport-level host peer id (the room id for PeerJS/MQTT). Guest playback
+   * Transport-level host peer id (the room id). Guest playback
    * commands are sent to this peer; when omitted the host is discovered from
    * the participant list (legacy tests/transports), and as a last resort the
    * command is broadcast as before.
@@ -231,7 +224,6 @@ export function chatDisplayName(p: Participant): string {
 
 export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
   const { isHost, myId, connected, myName, broadcast, sendTo } = opts;
-  const relayGuestCommands = opts.relayGuestCommands ?? true;
   const hostPeerIdOption = opts.hostPeerId ?? null;
   const shouldEmitSyncPing = opts.shouldEmitSyncPing ?? (() => true);
   // Keep the latest gate in a ref: the callback is often an inline arrow from
@@ -464,7 +456,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   /**
    * The myId used for the previous self-seed. A transport switch (PeerJS ->
-   * MQTT) changes myId, and the old entry must be removed instead of being
+   * reconnect) changes myId, and the old entry must be removed instead of being
    * left behind as a second self (and, on the host, as a second Host).
    */
   const prevMyIdRef = useRef<string | null>(null);
@@ -1049,7 +1041,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const handleIncoming = useCallback(
     (msg: SyncMessage, fromPeerId: string) => {
-      // Transports can deliver untrusted JSON (MQTT is a public broker), so a
+      // Peers can deliver untrusted JSON, so a
       // malformed message must be dropped before it mutates any room state.
       if (!isValidSyncMessage(msg)) return;
       const senderId = myId ?? '';
@@ -1114,7 +1106,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
             else if (msg.type === 'PAUSE') legacyController?.pause();
             else legacyController?.seekTo(msg.currentTime);
           });
-          if (relayGuestCommands) broadcast(msg);
+          broadcast(msg);
           return;
         }
         if (!hostAcceptsPlaybackFrom(fromPeerId)) return;
@@ -1795,7 +1787,6 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
       // Star topology: host rebroadcasts a guest's playback command to other guests.
       // On a bus transport the broker already delivered it to every subscriber.
       if (
-        relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
         (msg.type === 'PLAY' || msg.type === 'PAUSE' || msg.type === 'SEEK')
@@ -1803,7 +1794,6 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(msg);
       }
       if (
-        relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
         msg.type === 'VC_PEER' &&
@@ -1812,7 +1802,6 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(verifiedVcPeer);
       }
       if (
-        relayGuestCommands &&
         isHost &&
         fromPeerId !== myId &&
         msg.type === 'CHAT_MESSAGE' &&
@@ -1821,7 +1810,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
         broadcast(verifiedChat);
       }
     },
-    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, relayGuestCommands, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState, updatePendingSnapshot]
+    [applyRemote, broadcast, clearResyncPending, commitCurrentId, commitParticipants, commitQueue, hostAcceptsPlaybackFrom, isAuthorizedRoomStateMessage, isFromHostAuthority, isHost, markRoomStateReceived, myId, publishFallbackLevel, recordHostPing, resetDriftGuard, sendRoomStateTo, sendTo, setPlayingState, updatePendingSnapshot]
   );
 
   const reportLocalEvent = useCallback(

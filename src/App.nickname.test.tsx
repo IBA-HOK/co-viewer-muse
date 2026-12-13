@@ -20,13 +20,6 @@ vi.mock('./hooks/usePeer', () => ({
   },
 }));
 
-vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: (opts: { displayName?: string }) => {
-    if (opts?.displayName) mocks.displayNames.push(opts.displayName);
-    return mocks.transport;
-  },
-}));
-
 vi.mock('./hooks/useVoiceChat', () => ({
   useVoiceChat: () => ({
     audioLevels: {},
@@ -83,7 +76,6 @@ describe('App · host nickname rejection', () => {
       myId: 'host-1',
       roomId: 'room-1',
       connected: true,
-      topology: 'star',
       broadcast: mocks.broadcast,
       sendTo: mocks.sendTo,
       reconnect: vi.fn(),
@@ -136,7 +128,6 @@ describe('App · guest nickname rejection', () => {
       myId: 'guest-1',
       roomId: 'host-1',
       connected: true,
-      topology: 'star',
       broadcast: mocks.broadcast,
       sendTo: mocks.sendTo,
       reconnect: vi.fn(),

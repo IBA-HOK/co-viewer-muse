@@ -16,8 +16,6 @@ interface LocalFilePanelProps {
    * every guest in the background.
    */
   canUpload?: boolean;
-  /** Why uploading is unavailable (e.g. MQTT has no distribution channel). */
-  uploadDisabledReason?: string;
   /** Called after the picked file has been probed. */
   onAddFile: (file: File, meta: LocalMediaMeta) => void;
 }
@@ -30,7 +28,6 @@ interface LocalFilePanelProps {
 export default function LocalFilePanel({
   canQueue,
   canUpload,
-  uploadDisabledReason,
   onAddFile,
 }: LocalFilePanelProps) {
   const uploadEnabled = canUpload ?? canQueue;
@@ -134,8 +131,7 @@ export default function LocalFilePanel({
           className="nothing-mono w-full text-[10px] tracking-widest text-[var(--nothing-text-dim)]"
           data-testid="local-file-host-only"
         >
-          {uploadDisabledReason ??
-            'このルームではホストがファイルを追加し、全員に配布します。'}
+          このルームではホストがファイルを追加し、全員に配布します。
         </p>
       )}
       {error && (

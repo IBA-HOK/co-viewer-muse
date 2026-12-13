@@ -48,7 +48,7 @@ export interface CurrentLocalFile {
 }
 
 export interface UseFileTransferOptions {
-  /** False for MQTT mode, which has no binary side channel for distribution. */
+  /** Master switch for host-to-guest file distribution. */
   enabled: boolean;
   isHost: boolean;
   myId: string | null;

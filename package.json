@@ -14,7 +14,6 @@
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
     "@sapphi-red/web-noise-suppressor": "^0.4.0",
-    "mqtt": "^5.15.2",
     "peerjs": "^1.5.4",
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",

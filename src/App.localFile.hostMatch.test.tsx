@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
   sendTo: vi.fn(),
   peerTransport: null as unknown as Record<string, unknown>,
-  mqttTransport: null as unknown as Record<string, unknown>,
   peerOptions: null as unknown as {
     onMessage: (msg: SyncMessage, fromPeerId: string) => void;
     onConnected?: (host: boolean) => void;
@@ -37,10 +36,6 @@ vi.mock('./hooks/usePeer', () => ({
     mocks.peerOptions = options;
     return mocks.peerTransport;
   },
-}));
-
-vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: () => mocks.mqttTransport,
 }));
 
 vi.mock('./hooks/useFileTransfer', () => ({
@@ -100,7 +95,6 @@ function hostTransport() {
     myId: 'host-1',
     roomId: 'room-1',
     connected: true,
-    topology: 'star',
     broadcast: mocks.broadcast,
     sendTo: mocks.sendTo,
     reconnect: vi.fn(),
@@ -132,19 +126,16 @@ async function addFile(file: File) {
 }
 
 describe('App · host local file with an unknown duration', () => {
-  const originalTransport = import.meta.env.VITE_TRANSPORT;
 
   beforeEach(() => {
     localStorage.setItem('co-viewer:nickname', 'Host');
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
     mocks.broadcast.mockReset();
     mocks.sendTo.mockReset();
     mocks.playerProps = null;
     mocks.localFilePanelProps = null;
     mocks.peerOptions = null;
     mocks.peerTransport = hostTransport();
-    mocks.mqttTransport = hostTransport();
     URL.createObjectURL = vi.fn(() => 'blob:test');
     URL.revokeObjectURL = vi.fn();
   });
@@ -154,7 +145,6 @@ describe('App · host local file with an unknown duration', () => {
     localStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = originalTransport;
   });
 
   it('does not suppress END and advances to the next item', async () => {

@@ -18,10 +18,6 @@ vi.mock('./hooks/usePeer', () => ({
   usePeer: () => mocks.transport,
 }));
 
-vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: () => mocks.transport,
-}));
-
 vi.mock('./hooks/useVoiceChat', () => ({
   useVoiceChat: () => ({
     audioLevels: {},
@@ -115,7 +111,6 @@ describe('App · SYNC_PING while the host tab is hidden', () => {
       myId: 'host-1',
       roomId: 'room-1',
       connected: true,
-      topology: 'star',
       broadcast: mocks.broadcast,
       sendTo: mocks.sendTo,
       reconnect: vi.fn(),

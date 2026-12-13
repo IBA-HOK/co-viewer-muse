@@ -16,10 +16,6 @@ vi.mock('./hooks/usePeer', () => ({
   usePeer: () => mocks.transport,
 }));
 
-vi.mock('./transport/mqtt', () => ({
-  useMqttTransport: () => mocks.transport,
-}));
-
 vi.mock('./hooks/useVoiceChat', () => ({
   useVoiceChat: () => ({
     audioLevels: {},
@@ -78,7 +74,6 @@ describe('App · room join IME guard', () => {
       myId: 'guest-1',
       roomId: 'room-1',
       connected: true,
-      topology: 'star',
       broadcast: mocks.broadcast,
       sendTo: mocks.sendTo,
       reconnect: vi.fn(),

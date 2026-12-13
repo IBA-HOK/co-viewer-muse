@@ -1043,11 +1043,11 @@ describe('useRoomSync · myId changes on transport switch', () => {
       result.current.participants.some((p) => p.peerId === 'peerjs-host')
     ).toBe(true);
 
-    rerender({ myId: 'mqtt-host' });
+    rerender({ myId: 'host-b' });
 
     const hosts = result.current.participants.filter((p) => p.isHost);
     expect(hosts).toHaveLength(1);
-    expect(hosts[0].peerId).toBe('mqtt-host');
+    expect(hosts[0].peerId).toBe('host-b');
     expect(
       result.current.participants.some((p) => p.peerId === 'peerjs-host')
     ).toBe(false);
@@ -1069,7 +1069,7 @@ describe('useRoomSync · myId changes on transport switch', () => {
           broadcast: vi.fn(),
           sendTo: vi.fn(),
         }),
-      { initialProps: { myId: 'peerjs-guest' } }
+      { initialProps: { myId: 'guest-a' } }
     );
 
     act(() => {
@@ -1077,7 +1077,7 @@ describe('useRoomSync · myId changes on transport switch', () => {
         {
           type: 'PARTICIPANTS',
           participants: [
-            { peerId: 'peerjs-guest', name: 'Guest', isHost: false, role: 'Viewer' },
+            { peerId: 'guest-a', name: 'Guest', isHost: false, role: 'Viewer' },
             { peerId: 'guest-alice', name: 'Alice', isHost: false, role: 'Viewer' },
             { peerId: 'host-1', name: 'Host (Host)', isHost: true, role: 'Host' },
           ],
@@ -1087,13 +1087,13 @@ describe('useRoomSync · myId changes on transport switch', () => {
       );
     });
 
-    rerender({ myId: 'mqtt-guest' });
+    rerender({ myId: 'guest-b' });
 
     const selves = result.current.participants.filter(
-      (p) => p.peerId === 'peerjs-guest' || p.peerId === 'mqtt-guest'
+      (p) => p.peerId === 'guest-a' || p.peerId === 'guest-b'
     );
     expect(selves).toHaveLength(1);
-    expect(selves[0].peerId).toBe('mqtt-guest');
+    expect(selves[0].peerId).toBe('guest-b');
     expect(
       result.current.participants.some((p) => p.peerId === 'guest-alice')
     ).toBe(true);
@@ -1643,7 +1643,7 @@ describe('useRoomSync · host guest-command relay', () => {
     vi.restoreAllMocks();
   });
 
-  function mountHostWithRelay(relayGuestCommands?: boolean) {
+  function mountHostWithRelay() {
     const controller = makeController();
     const broadcast = vi.fn();
     const sendTo = vi.fn();
@@ -1655,7 +1655,6 @@ describe('useRoomSync · host guest-command relay', () => {
         myName: 'Host',
         broadcast,
         sendTo,
-        ...(relayGuestCommands === undefined ? {} : { relayGuestCommands }),
       })
     );
     result.current.controllerRef.current = controller;
@@ -1684,32 +1683,8 @@ describe('useRoomSync · host guest-command relay', () => {
     senderId: 'guest-1',
   };
 
-  it('does not re-broadcast guest playback/chat commands when relayGuestCommands is false', () => {
-    const { result, broadcast } = mountHostWithRelay(false);
-
-    act(() => {
-      result.current.handleIncoming(guestSeek, 'guest-1');
-      result.current.handleIncoming(guestChat, 'guest-1');
-    });
-
-    expect(broadcast).not.toHaveBeenCalled();
-
-    // Queue changes are authoritative room state: the host must relay them as
-    // itself even on a bus, otherwise guests reject the guest-attributed
-    // original publish after the host-permission check.
-    act(() => {
-      result.current.handleIncoming(guestRestart, 'guest-1');
-    });
-    expect(broadcast).toHaveBeenCalledTimes(1);
-    expect(broadcast).toHaveBeenLastCalledWith({
-      ...guestRestart,
-      senderId: 'host-1',
-      relayedFrom: 'guest-1',
-    });
-  });
-
-  it('re-broadcasts each guest command exactly once when relayGuestCommands is true', () => {
-    const { result, broadcast } = mountHostWithRelay(true);
+  it('re-broadcasts each guest command exactly once (star relaying)', () => {
+    const { result, broadcast } = mountHostWithRelay();
 
     act(() => {
       result.current.handleIncoming(guestSeek, 'guest-1');
@@ -1738,28 +1713,6 @@ describe('useRoomSync · host guest-command relay', () => {
     });
     expect(broadcast).toHaveBeenCalledTimes(1);
     expect(broadcast).toHaveBeenLastCalledWith(guestChat);
-  });
-
-  it('defaults to star relaying when relayGuestCommands is omitted', () => {
-    const { result, broadcast } = mountHostWithRelay();
-
-    act(() => {
-      result.current.handleIncoming(guestSeek, 'guest-1');
-    });
-
-    expect(broadcast).toHaveBeenCalledTimes(1);
-    expect(broadcast).toHaveBeenCalledWith(guestSeek);
-  });
-});
-
-describe('useRoomSync · onGuestJoined name guard', () => {
-  beforeEach(() => {
-    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
   });
 
   it('falls back to a Guest- name instead of throwing on non-string input', () => {

@@ -158,24 +158,6 @@ P2P 同期は 2 つのクライアント間で確認します。**ホスト**と
 
 ---
 
-## Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `VITE_TRANSPORT` | `peerjs` | Transport selection: `peerjs` (PeerJS P2P) or `mqtt` (MQTT WSS). Any other value falls back to `peerjs`. |
-| `VITE_MQTT_BROKER_URL` | `wss://broker.emqx.io:8084/mqtt` | MQTT broker WebSocket URL used when `VITE_TRANSPORT=mqtt`. |
-
-Hybrid mode: when `VITE_TRANSPORT=mqtt`, sync messages (`LOAD_MEDIA`, `PLAY`, etc.) travel over MQTT, while voice chat stays on PeerJS (`useVoiceChat` always uses the PeerJS transport). If MQTT does not connect within 5s, the app falls back to PeerJS for sync and logs `[transport] MQTT fallback to peerjs`.
-
-Example:
-
-```bash
-VITE_TRANSPORT=mqtt VITE_MQTT_BROKER_URL=wss://broker.emqx.io:8084/mqtt npm run build
-VITE_TRANSPORT=peerjs npm run build
-```
-
----
-
 ## 注意事項
 
 - **自動再生ポリティー**: モバイル Safari / Chrome では音声付き自動再生がブロックされます。必ずゲストの「参加して再生を有効化」タップを経由してください。

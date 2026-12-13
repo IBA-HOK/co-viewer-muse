@@ -52,8 +52,6 @@ export interface PlayerProps {
   localResolveUrl?: (videoId: string) => string | null;
   /** Guest receive state when the host distributes the file over PeerJS. */
   localTransfer?: FileTransferStatus | null;
-  /** True when this transport can distribute local files at all. */
-  localDistributionEnabled?: boolean;
   /** True when the guest is receiving this item automatically. */
   localTransferEnabled?: boolean;
   onRetryLocalTransfer?: () => void;
@@ -285,8 +283,7 @@ function transferPhaseLabel(status: FileTransferStatus): string {
 function LocalFilePrompt(props: PlayerProps) {
   const meta = props.localMeta;
   const transfer: FileTransferStatus = props.localTransfer ?? { phase: 'idle' };
-  const distributionEnabled = props.localDistributionEnabled ?? true;
-  const autoReceive = distributionEnabled && !!props.localTransferEnabled;
+  const autoReceive = !!props.localTransferEnabled;
   const showProgress =
     autoReceive &&
     (transfer.phase === 'transferring' ||
@@ -310,8 +307,7 @@ function LocalFilePrompt(props: PlayerProps) {
         <span className="text-lg text-[var(--nothing-text-dim)]">◇</span>
       </div>
       <p className="nothing-label" data-testid="local-file-phase">
-        LOCAL FILE ·{' '}
-        {distributionEnabled ? transferPhaseLabel(transfer) : '配布不可'}
+        LOCAL FILE · {transferPhaseLabel(transfer)}
       </p>
       {meta && (
         <div className="space-y-1">
@@ -362,8 +358,7 @@ function LocalFilePrompt(props: PlayerProps) {
           </p>
         )}
 
-      {distributionEnabled &&
-        (transfer.phase === 'error' || transfer.phase === 'cancelled') && (
+      {(transfer.phase === 'error' || transfer.phase === 'cancelled') && (
           <div className="w-full max-w-md space-y-2 border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-2">
             <p
               className={`nothing-mono text-[11px] leading-relaxed ${
@@ -415,14 +410,7 @@ function LocalFilePrompt(props: PlayerProps) {
           </button>
         )}
 
-      {!distributionEnabled && (
-        <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
-          この接続方式ではローカルファイルを配布できません。
-        </p>
-      )}
-
-      {distributionEnabled &&
-        !autoReceive &&
+      {!autoReceive &&
         transfer.phase !== 'error' &&
         transfer.phase !== 'cancelled' && (
           <p className="nothing-mono text-xs text-[var(--nothing-text-muted)]">

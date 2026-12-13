@@ -1,10 +1,5 @@
 /// <reference types="vite/client" />
 
-interface ImportMetaEnv {
-  readonly VITE_TRANSPORT?: 'peerjs' | 'mqtt';
-  readonly VITE_MQTT_BROKER_URL?: string;
-}
-
 declare global {
   interface YTPlayerEvent {
     target: YTPlayer;

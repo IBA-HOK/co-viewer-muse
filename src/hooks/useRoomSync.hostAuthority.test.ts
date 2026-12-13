@@ -28,7 +28,6 @@ function mount(options: {
   isHost: boolean;
   id: string;
   controller?: PlayerController;
-  relayGuestCommands?: boolean;
 }) {
   const broadcast = vi.fn();
   const sendTo = vi.fn();
@@ -41,9 +40,6 @@ function mount(options: {
       broadcast,
       sendTo,
       hostPeerId: options.isHost ? null : 'host-1',
-      ...(options.relayGuestCommands === undefined
-        ? {}
-        : { relayGuestCommands: options.relayGuestCommands }),
     })
   );
   if (options.controller) {
@@ -438,13 +434,12 @@ describe('useRoomSync · QUEUE_UPDATE authority (#93)', () => {
     expect(controller.play).not.toHaveBeenCalled();
   });
 
-  it('relays a permitted Controller QUEUE_UPDATE as the host even without star relaying', () => {
+  it('relays a permitted Controller QUEUE_UPDATE as the host', () => {
     const controller = makeController();
     const host = mount({
       isHost: true,
       id: 'host-1',
       controller,
-      relayGuestCommands: false,
     });
     setParticipants(host.result, [
       { peerId: 'guest-1', name: 'Guest 1', isHost: false, role: 'Controller' },
@@ -484,7 +479,6 @@ describe('useRoomSync · QUEUE_UPDATE authority (#93)', () => {
       isHost: true,
       id: 'host-1',
       controller,
-      relayGuestCommands: false,
     });
     setParticipants(host.result, [
       { peerId: 'guest-2', name: 'Guest 2', isHost: false, role: 'Viewer' },

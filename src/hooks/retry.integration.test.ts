@@ -6,7 +6,6 @@ import { renderHook, act } from '@testing-library/react';
 import { SYNC_PING_INTERVAL, SYNC_DRIFT_THRESHOLD, type SyncMessage } from '../types/index';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, MAX_QUEUE } from './usePeer';
 import { useRoomSync } from './useRoomSync';
-import { getTransportKind, getMqttBrokerUrl } from '../transport/types';
 
 function createHostHook() {
   const broadcast = vi.fn();
@@ -193,44 +192,6 @@ describe('same-name joins stay connected with unique names', () => {
       'Alice (2)',
       'Alice (3)',
     ]);
-  });
-});
-
-describe('transport selector', () => {
-  const origTransport = import.meta.env.VITE_TRANSPORT as string | undefined;
-  const origBroker = import.meta.env.VITE_MQTT_BROKER_URL as string | undefined;
-
-  beforeEach(() => {
-    vi.resetModules();
-  });
-
-  afterEach(() => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = origTransport;
-    (import.meta.env as Record<string, unknown>).VITE_MQTT_BROKER_URL = origBroker;
-  });
-
-  it('getTransportKind returns peerjs/mqtt and falls back', () => {
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'mqtt';
-    expect(getTransportKind()).toBe('mqtt');
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
-    expect(getTransportKind()).toBe('peerjs');
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'webrtc';
-    expect(getTransportKind()).toBe('peerjs');
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = undefined;
-    expect(getTransportKind()).toBe('peerjs');
-    (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = '';
-    expect(getTransportKind()).toBe('peerjs');
-  });
-
-  it('getMqttBrokerUrl default and trimmed', () => {
-    delete (import.meta.env as Record<string, unknown>).VITE_MQTT_BROKER_URL;
-    expect(getMqttBrokerUrl()).toBe('wss://broker.emqx.io:8084/mqtt');
-    (import.meta.env as Record<string, unknown>).VITE_MQTT_BROKER_URL = '';
-    expect(getMqttBrokerUrl()).toBe('wss://broker.emqx.io:8084/mqtt');
-    (import.meta.env as Record<string, unknown>).VITE_MQTT_BROKER_URL = '   ';
-    expect(getMqttBrokerUrl()).toBe('wss://broker.emqx.io:8084/mqtt');
-    (import.meta.env as Record<string, unknown>).VITE_MQTT_BROKER_URL = ' wss://custom:9001/mqtt ';
-    expect(getMqttBrokerUrl()).toBe('wss://custom:9001/mqtt');
   });
 });
 

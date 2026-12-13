@@ -64,14 +64,6 @@ describe('Player · local file', () => {
     expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
 
-  it('shows that distribution is unavailable on transports without a binary channel', () => {
-    renderPlayer({ localDistributionEnabled: false });
-    expect(
-      screen.getByText('この接続方式ではローカルファイルを配布できません。')
-    ).toBeTruthy();
-    expect(screen.queryByTestId('local-file-input')).toBeNull();
-  });
-
   it('renders the video when a file is bound', () => {
     renderPlayer({ localFileUrl: 'blob:selected' });
     expect(screen.getByTestId('local-file-video')).toBeTruthy();

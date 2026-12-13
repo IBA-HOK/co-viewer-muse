@@ -20,9 +20,8 @@ export type TransportFileChannelEvent =
   | { kind: 'data'; peerId: string; data: unknown };
 
 /**
- * Optional binary-capable side channel. PeerJS implements it with a dedicated
- * DataConnection label; a JSON bus such as MQTT leaves it undefined, so local
- * files cannot be distributed over it.
+ * Binary-capable side channel. PeerJS implements it with a dedicated
+ * DataConnection label, separate from the sync channel.
  */
 export interface TransportFileChannel {
   /** Open (or reuse) the file channel to `peerId`. */
@@ -35,16 +34,6 @@ export interface TransportFileChannel {
   bufferedAmount(peerId: string): number;
   subscribe(callback: (event: TransportFileChannelEvent) => void): () => void;
 }
-
-export type TransportKind = 'peerjs' | 'mqtt';
-
-/**
- * Delivery topology of a transport.
- * - 'star': guests only reach the host, so the host must relay guest commands.
- * - 'bus': every publish reaches every subscriber directly, so relaying would
- *   deliver the same guest command twice.
- */
-export type TransportTopology = 'star' | 'bus';
 
 /**
  * TransportOptions mirrors UsePeerOptions (src/hooks/usePeer.ts:6-15)
@@ -75,43 +64,13 @@ export interface Transport {
   readonly myId: string | null;
   readonly roomId: string | null;
   readonly connected: boolean;
-  /** Delivery topology; unspecified transports are treated as 'star'. */
-  readonly topology?: TransportTopology;
   broadcast(msg: SyncMessage): void;
   sendTo(peerId: string, msg: SyncMessage): void;
   callPeer?(peerId: string, stream: MediaStream): TransportMediaCall | null;
   onCall?(cb: (call: TransportMediaCall) => void): void;
-  /** Binary side channel; absent on transports that cannot carry file bytes. */
+  /** Binary side channel for local-file distribution. */
   fileChannel?: TransportFileChannel;
   reconnect(): void;
   dispose?: () => void;
   pendingQueue?: readonly SyncMessage[];
-}
-
-/** Factory signatures for transport selection via VITE_TRANSPORT. */
-export type TransportFactory = (options: TransportOptions) => Transport;
-export type CreatePeerTransport = TransportFactory;
-export type CreateMqttTransport = TransportFactory;
-
-/**
- * Env guard for transport selection.
- * Reads `import.meta.env.VITE_TRANSPORT` and falls back to 'peerjs'.
- * Only 'peerjs' and 'mqtt' are accepted; any other value returns 'peerjs'.
- */
-export function getTransportKind(): TransportKind {
-  const raw = import.meta.env.VITE_TRANSPORT;
-  if (raw === 'mqtt' || raw === 'peerjs') return raw;
-  return 'peerjs';
-}
-
-/**
- * MQTT broker URL helper.
- * Reads `import.meta.env.VITE_MQTT_BROKER_URL` and falls back to public EMQX broker.
- */
-export function getMqttBrokerUrl(): string {
-  const raw = import.meta.env.VITE_MQTT_BROKER_URL as unknown as string | undefined;
-  if (typeof raw !== 'string') return 'wss://broker.emqx.io:8084/mqtt';
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === 'undefined' || trimmed === 'null') return 'wss://broker.emqx.io:8084/mqtt';
-  return trimmed;
 }
