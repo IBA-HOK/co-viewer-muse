@@ -26,6 +26,11 @@ import {
   verifyLocalMediaIntegrity,
   type LocalMatchResult,
 } from './localFile';
+import {
+  isAudioLikeFile,
+  needsAudioTranscode,
+  transcodeAudioToMp3,
+} from './transcodeAudio';
 import { useFileTransfer, type CurrentLocalFile } from './hooks/useFileTransfer';
 import { getMaxTransferBytes } from './transfer/fileTransfer';
 import type { LocalQueueStatus } from './components/QueuePanel';
@@ -561,7 +566,38 @@ export default function App() {
       );
       if (!hostItem?.local) return;
       try {
-        const meta = await probeLocalMedia(file);
+        // Formats like .m4a/AAC may not play in this browser's media
+        // element. Convert the selected copy to MP3 locally for playback,
+        // while matching/integrity below still use the original file's
+        // size, name, and bytes against the host's metadata.
+        let playbackFile = file;
+        let meta: LocalMediaMeta;
+        if (needsAudioTranscode(file)) {
+          playbackFile = await transcodeAudioToMp3(file);
+          if (!isLatestSelection()) return;
+          const probed = await probeLocalMedia(playbackFile);
+          meta = {
+            ...probed,
+            fileName: file.name,
+            sizeBytes: file.size,
+            mimeType: file.type,
+          };
+        } else {
+          try {
+            meta = await probeLocalMedia(file);
+          } catch (probeErr) {
+            if (!isAudioLikeFile(file)) throw probeErr;
+            playbackFile = await transcodeAudioToMp3(file);
+            if (!isLatestSelection()) return;
+            const probed = await probeLocalMedia(playbackFile);
+            meta = {
+              ...probed,
+              fileName: file.name,
+              sizeBytes: file.size,
+              mimeType: file.type,
+            };
+          }
+        }
         if (!isLatestSelection()) return;
         // The host shares a sampled fingerprint with the metadata. Verify the
         // selected bytes when it is available so a same-size / duration / name
@@ -614,7 +650,7 @@ export default function App() {
         }
         if (match.requiresConfirmation) {
           if (!isLatestSelection()) return;
-          setLocalPending({ videoId, file, meta, match });
+          setLocalPending({ videoId, file: playbackFile, meta, match });
           setLocalErrors((prev) => {
             if (!prev[videoId]) return prev;
             const next = { ...prev };
@@ -624,7 +660,7 @@ export default function App() {
           return;
         }
         if (!isLatestSelection()) return;
-        bindLocalFile(videoId, file, meta, match);
+        bindLocalFile(videoId, playbackFile, meta, match);
       } catch (err) {
         if (!isLatestSelection()) return;
         setLocalErrors((prev) => ({

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import LocalFilePanel from './LocalFilePanel';
 import { mediaTypeWarning, probeLocalMedia } from '../localFile';
+import { transcodeAudioToMp3 } from '../transcodeAudio';
 import type { LocalMediaMeta } from '../types';
 
 vi.mock('../localFile', async (importOriginal) => {
@@ -23,14 +24,25 @@ const META: LocalMediaMeta = {
   mimeType: 'video/mp4',
 };
 
+vi.mock('../transcodeAudio', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../transcodeAudio')>();
+  return {
+    ...actual,
+    transcodeAudioToMp3: vi.fn(),
+  };
+});
+
 const probe = vi.mocked(probeLocalMedia);
 const mediaWarning = vi.mocked(mediaTypeWarning);
+const transcode = vi.mocked(transcodeAudioToMp3);
 
 beforeEach(() => {
   probe.mockReset();
   probe.mockResolvedValue(META);
   mediaWarning.mockReset();
   mediaWarning.mockReturnValue(null);
+  transcode.mockReset();
 });
 
 afterEach(() => {
@@ -92,12 +104,40 @@ describe('LocalFilePanel', () => {
     expect(onAddFile).not.toHaveBeenCalled();
   });
 
-  it('lists supported formats and the no-transcode limitation', () => {
+  it('lists supported formats and the MP3 conversion note', () => {
     render(<LocalFilePanel canQueue onAddFile={vi.fn()} />);
     const hint = screen.getByTestId('local-file-format-hint').textContent ?? '';
     expect(hint).toContain('.mp4');
-    expect(hint).toContain('トランスコードは行いません');
-    expect(hint).toContain('ブラウザがネイティブに再生できる形式のみ');
+    expect(hint).toContain('.m4a');
+    expect(hint).toContain('MP3に変換');
+  });
+
+  it('transcodes an m4a file to MP3 before adding it', async () => {
+    const mp3 = new File(['mp3-bytes'], 'song.mp3', { type: 'audio/mpeg' });
+    transcode.mockResolvedValue(mp3);
+    const mp3Meta: LocalMediaMeta = {
+      fileName: 'song.mp3',
+      sizeBytes: mp3.size,
+      durationSec: 180,
+      mimeType: 'audio/mpeg',
+    };
+    probe.mockResolvedValue(mp3Meta);
+    const onAddFile = vi.fn();
+    render(<LocalFilePanel canQueue onAddFile={onAddFile} />);
+
+    const file = new File(['m4a-bytes'], 'song.m4a', { type: 'audio/mp4' });
+    fireEvent.change(screen.getByTestId('local-file-panel-input'), {
+      target: { files: [file] },
+    });
+
+    await waitFor(() => {
+      expect(onAddFile).toHaveBeenCalledWith(mp3, mp3Meta);
+    });
+    expect(transcode).toHaveBeenCalledWith(file);
+    expect(probe).toHaveBeenCalledWith(mp3);
+    expect(screen.getByTestId('local-file-format-warning').textContent).toContain(
+      'MP3に変換して追加しました'
+    );
   });
 
   it('shows the canPlayType warning but still adds the file', async () => {

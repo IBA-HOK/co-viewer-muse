@@ -1,5 +1,10 @@
 import { useRef, useState } from 'react';
 import { mediaTypeWarning, probeLocalMedia } from '../localFile';
+import {
+  isAudioLikeFile,
+  needsAudioTranscode,
+  transcodeAudioToMp3,
+} from '../transcodeAudio';
 import type { LocalMediaMeta } from '../types';
 
 interface LocalFilePanelProps {
@@ -28,20 +33,49 @@ export default function LocalFilePanel({
   const uploadEnabled = canUpload ?? canQueue;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState('読み取り中…');
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
 
   const handleSelect = async (picked: File | null) => {
     if (!picked || !uploadEnabled) return;
     setBusy(true);
+    setBusyLabel('読み取り中…');
     setError(null);
     setWarning(null);
     try {
-      const probed = await probeLocalMedia(picked);
-      // `canPlayType` is only a hint; the decoder is the final judge. Show the
-      // warning but still queue the file so the player can report a real error.
-      setWarning(mediaTypeWarning(probed.mimeType));
-      onAddFile(picked, probed);
+      let fileToAdd = picked;
+      let probed: LocalMediaMeta | null = null;
+      let converted = false;
+      if (needsAudioTranscode(picked)) {
+        // .m4a/AAC and friends often cannot be played by the media element
+        // even when Web Audio can decode them. Convert to MP3 locally first
+        // so the host, the transfer, and every guest get a playable file.
+        setBusyLabel('MP3に変換中…');
+        fileToAdd = await transcodeAudioToMp3(picked);
+        converted = true;
+      } else {
+        try {
+          probed = await probeLocalMedia(picked);
+        } catch (probeErr) {
+          if (!isAudioLikeFile(picked)) throw probeErr;
+          // The media element refused it, but Web Audio may still decode
+          // it; fall back to a local MP3 conversion before giving up.
+          setBusyLabel('MP3に変換中…');
+          fileToAdd = await transcodeAudioToMp3(picked);
+          converted = true;
+        }
+      }
+      probed ??= await probeLocalMedia(fileToAdd);
+      if (converted) {
+        setWarning('再生できない形式のため、MP3に変換して追加しました。');
+      } else {
+        // `canPlayType` is only a hint; the decoder is the final judge. Show
+        // the warning but still queue the file so the player can report a
+        // real error.
+        setWarning(mediaTypeWarning(probed.mimeType));
+      }
+      onAddFile(fileToAdd, probed);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'このファイルを読み込めませんでした'
@@ -59,7 +93,7 @@ export default function LocalFilePanel({
         </h3>
         {busy && (
           <span className="nothing-mono text-[10px] tracking-widest text-[var(--nothing-text-dim)]">
-            読み取り中…
+            {busyLabel}
           </span>
         )}
       </div>
@@ -118,7 +152,7 @@ export default function LocalFilePanel({
         data-testid="local-file-format-hint"
       >
         対応の目安: .mp4 / .m4v / .webm / .ogv / .mp3 / .m4a / .aac / .wav / .ogg /
-        .flac。ブラウザがネイティブに再生できる形式のみ利用できます（トランスコードは行いません）。
+        .flac。.m4a / .aac など再生できない音声形式は、この端末でMP3に変換してから追加します。
       </p>
     </div>
   );
