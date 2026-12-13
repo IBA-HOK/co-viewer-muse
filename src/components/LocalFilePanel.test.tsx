@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import LocalFilePanel from './LocalFilePanel';
 import { mediaTypeWarning, probeLocalMedia } from '../localFile';
-import { transcodeAudioToMp3 } from '../transcodeAudio';
+import { transcodeAudio } from '../transcodeAudio';
 import type { LocalMediaMeta } from '../types';
 
 vi.mock('../localFile', async (importOriginal) => {
@@ -29,13 +29,13 @@ vi.mock('../transcodeAudio', async (importOriginal) => {
     await importOriginal<typeof import('../transcodeAudio')>();
   return {
     ...actual,
-    transcodeAudioToMp3: vi.fn(),
+    transcodeAudio: vi.fn(),
   };
 });
 
 const probe = vi.mocked(probeLocalMedia);
 const mediaWarning = vi.mocked(mediaTypeWarning);
-const transcode = vi.mocked(transcodeAudioToMp3);
+const transcode = vi.mocked(transcodeAudio);
 
 beforeEach(() => {
   probe.mockReset();
@@ -104,24 +104,24 @@ describe('LocalFilePanel', () => {
     expect(onAddFile).not.toHaveBeenCalled();
   });
 
-  it('lists supported formats and the MP3 conversion note', () => {
+  it('lists supported formats and the Opus conversion note', () => {
     render(<LocalFilePanel canQueue onAddFile={vi.fn()} />);
     const hint = screen.getByTestId('local-file-format-hint').textContent ?? '';
     expect(hint).toContain('.mp4');
     expect(hint).toContain('.m4a');
-    expect(hint).toContain('MP3に変換');
+    expect(hint).toContain('Opusに変換');
   });
 
-  it('transcodes an m4a file to MP3 before adding it', async () => {
-    const mp3 = new File(['mp3-bytes'], 'song.mp3', { type: 'audio/mpeg' });
-    transcode.mockResolvedValue(mp3);
-    const mp3Meta: LocalMediaMeta = {
-      fileName: 'song.mp3',
-      sizeBytes: mp3.size,
+  it('transcodes an m4a file to Opus before adding it', async () => {
+    const opusFile = new File(['opus-bytes'], 'song.webm', { type: 'audio/webm;codecs=opus' });
+    transcode.mockResolvedValue(opusFile);
+    const opusMeta: LocalMediaMeta = {
+      fileName: 'song.webm',
+      sizeBytes: opusFile.size,
       durationSec: 180,
-      mimeType: 'audio/mpeg',
+      mimeType: 'audio/webm;codecs=opus',
     };
-    probe.mockResolvedValue(mp3Meta);
+    probe.mockResolvedValue(opusMeta);
     const onAddFile = vi.fn();
     render(<LocalFilePanel canQueue onAddFile={onAddFile} />);
 
@@ -131,12 +131,12 @@ describe('LocalFilePanel', () => {
     });
 
     await waitFor(() => {
-      expect(onAddFile).toHaveBeenCalledWith(mp3, mp3Meta);
+      expect(onAddFile).toHaveBeenCalledWith(opusFile, opusMeta);
     });
     expect(transcode).toHaveBeenCalledWith(file);
-    expect(probe).toHaveBeenCalledWith(mp3);
+    expect(probe).toHaveBeenCalledWith(opusFile);
     expect(screen.getByTestId('local-file-format-warning').textContent).toContain(
-      'MP3に変換して追加しました'
+      'Opusに変換して追加しました'
     );
   });
 

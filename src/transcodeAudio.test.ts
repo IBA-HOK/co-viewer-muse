@@ -4,7 +4,7 @@ import {
   floatToInt16,
   isAudioLikeFile,
   needsAudioTranscode,
-  transcodeAudioToMp3,
+  transcodeAudio,
 } from './transcodeAudio';
 
 describe('isAudioLikeFile / needsAudioTranscode', () => {
@@ -88,15 +88,15 @@ describe('downmixToStereo', () => {
   });
 });
 
-describe('transcodeAudioToMp3', () => {
-  it('encodes decoded PCM into an MP3 file', async () => {
+describe('transcodeAudio', () => {
+  it('falls back to MP3 when WebCodecs Opus encoding is unavailable', async () => {
     const sampleRate = 44100;
     const length = sampleRate; // 1 second of a 440 Hz sine, stereo
     const sine = Float32Array.from({ length }, (_, i) =>
       Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5
     );
     const progress: number[] = [];
-    const out = await transcodeAudioToMp3(
+    const out = await transcodeAudio(
       new File(['fake-m4a'], 'my song.m4a', { type: 'audio/mp4' }),
       {
         onProgress: (ratio) => progress.push(ratio),
@@ -125,7 +125,7 @@ describe('transcodeAudioToMp3', () => {
 
   it('rejects sources that are too long', async () => {
     await expect(
-      transcodeAudioToMp3(new File(['x'], 'long.m4a', { type: 'audio/mp4' }), {
+      transcodeAudio(new File(['x'], 'long.m4a', { type: 'audio/mp4' }), {
         decode: async () => ({
           numberOfChannels: 1,
           length: 44100,
@@ -135,5 +135,86 @@ describe('transcodeAudioToMp3', () => {
         }),
       })
     ).rejects.toThrow(/20分まで/);
+  });
+
+  it('encodes to Opus/WebM when WebCodecs AudioEncoder is available', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const originalEncoder = g.AudioEncoder;
+    const originalData = g.AudioData;
+    class FakeAudioData {
+      constructor(public init: { timestamp: number }) {}
+      close() {}
+    }
+    class FakeAudioEncoder {
+      static async isConfigSupported() {
+        return { supported: true };
+      }
+      encodeQueueSize = 0;
+      constructor(
+        private init: {
+          output: (chunk: unknown, metadata?: unknown) => void;
+        }
+      ) {}
+      configure() {}
+      encode(data: FakeAudioData) {
+        const bytes = Uint8Array.from([0xfc, 0x01, 0x02, 0x03]);
+        this.init.output(
+          {
+            timestamp: data.init.timestamp,
+            duration: 20_000,
+            byteLength: bytes.length,
+            copyTo: (dest: ArrayBuffer) =>
+              new Uint8Array(dest).set(bytes),
+          },
+          {
+            decoderConfig: {
+              description: (() => {
+                const head = new Uint8Array(19);
+                head.set(new TextEncoder().encode('OpusHead'), 0);
+                head[8] = 1;
+                head[9] = 2;
+                head[10] = 312 & 0xff;
+                head[11] = 312 >> 8;
+                return head.buffer;
+              })(),
+            },
+          }
+        );
+      }
+      async flush() {}
+      close() {}
+    }
+    g.AudioEncoder = FakeAudioEncoder;
+    g.AudioData = FakeAudioData;
+    try {
+      const sampleRate = 48_000;
+      const length = sampleRate / 2; // 0.5 s -> 25 Opus frames
+      const out = await transcodeAudio(
+        new File(['fake-m4a'], 'song.m4a', { type: 'audio/mp4' }),
+        {
+          decode: async () => ({
+            numberOfChannels: 2,
+            length,
+            sampleRate,
+            duration: 0.5,
+            getChannelData: () => new Float32Array(length),
+          }),
+        }
+      );
+      expect(out.name).toBe('song.webm');
+      expect(out.type).toBe('audio/webm;codecs=opus');
+      const bytes = new Uint8Array(await out.arrayBuffer());
+      // EBML magic at the start, A_OPUS codec id and OpusHead inside.
+      expect(Array.from(bytes.subarray(0, 4))).toEqual([
+        0x1a, 0x45, 0xdf, 0xa3,
+      ]);
+      const text = new TextDecoder('latin1').decode(bytes);
+      expect(text).toContain('webm');
+      expect(text).toContain('A_OPUS');
+      expect(text).toContain('OpusHead');
+    } finally {
+      g.AudioEncoder = originalEncoder;
+      g.AudioData = originalData;
+    }
   });
 });

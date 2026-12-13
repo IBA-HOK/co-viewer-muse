@@ -29,7 +29,7 @@ import {
 import {
   isAudioLikeFile,
   needsAudioTranscode,
-  transcodeAudioToMp3,
+  transcodeAudio,
 } from './transcodeAudio';
 import { useFileTransfer, type CurrentLocalFile } from './hooks/useFileTransfer';
 import { getMaxTransferBytes } from './transfer/fileTransfer';
@@ -573,7 +573,7 @@ export default function App() {
         let playbackFile = file;
         let meta: LocalMediaMeta;
         if (needsAudioTranscode(file)) {
-          playbackFile = await transcodeAudioToMp3(file);
+          playbackFile = await transcodeAudio(file);
           if (!isLatestSelection()) return;
           const probed = await probeLocalMedia(playbackFile);
           meta = {
@@ -587,7 +587,7 @@ export default function App() {
             meta = await probeLocalMedia(file);
           } catch (probeErr) {
             if (!isAudioLikeFile(file)) throw probeErr;
-            playbackFile = await transcodeAudioToMp3(file);
+            playbackFile = await transcodeAudio(file);
             if (!isLatestSelection()) return;
             const probed = await probeLocalMedia(playbackFile);
             meta = {

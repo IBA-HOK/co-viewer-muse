@@ -3,7 +3,7 @@ import { mediaTypeWarning, probeLocalMedia } from '../localFile';
 import {
   isAudioLikeFile,
   needsAudioTranscode,
-  transcodeAudioToMp3,
+  transcodeAudio,
 } from '../transcodeAudio';
 import type { LocalMediaMeta } from '../types';
 
@@ -49,10 +49,10 @@ export default function LocalFilePanel({
       let converted = false;
       if (needsAudioTranscode(picked)) {
         // .m4a/AAC and friends often cannot be played by the media element
-        // even when Web Audio can decode them. Convert to MP3 locally first
+        // even when Web Audio can decode them. Convert to Opus locally first
         // so the host, the transfer, and every guest get a playable file.
-        setBusyLabel('MP3に変換中…');
-        fileToAdd = await transcodeAudioToMp3(picked);
+        setBusyLabel('Opusに変換中…');
+        fileToAdd = await transcodeAudio(picked);
         converted = true;
       } else {
         try {
@@ -60,15 +60,15 @@ export default function LocalFilePanel({
         } catch (probeErr) {
           if (!isAudioLikeFile(picked)) throw probeErr;
           // The media element refused it, but Web Audio may still decode
-          // it; fall back to a local MP3 conversion before giving up.
-          setBusyLabel('MP3に変換中…');
-          fileToAdd = await transcodeAudioToMp3(picked);
+          // it; fall back to a local Opus conversion before giving up.
+          setBusyLabel('Opusに変換中…');
+          fileToAdd = await transcodeAudio(picked);
           converted = true;
         }
       }
       probed ??= await probeLocalMedia(fileToAdd);
       if (converted) {
-        setWarning('再生できない形式のため、MP3に変換して追加しました。');
+        setWarning('再生できない形式のため、Opusに変換して追加しました。');
       } else {
         // `canPlayType` is only a hint; the decoder is the final judge. Show
         // the warning but still queue the file so the player can report a
@@ -152,7 +152,7 @@ export default function LocalFilePanel({
         data-testid="local-file-format-hint"
       >
         対応の目安: .mp4 / .m4v / .webm / .ogv / .mp3 / .m4a / .aac / .wav / .ogg /
-        .flac。.m4a / .aac など再生できない音声形式は、この端末でMP3に変換してから追加します。
+        .flac。.m4a / .aac など再生できない音声形式は、この端末でOpusに変換してから追加します。
       </p>
     </div>
   );
