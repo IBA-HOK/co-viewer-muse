@@ -242,6 +242,12 @@ describe('predictRemoteTime', () => {
     expect(predictRemoteTime({ time: 10, isPlaying: false, at: 5000 }, 8000)).toBe(10);
   });
 
+  it('stays frozen while the host is rebuffering even if it reports playing', () => {
+    expect(
+      predictRemoteTime({ time: 10, isPlaying: true, at: 5000, buffering: true }, 8000)
+    ).toBe(10);
+  });
+
   it('handles a missing clock and clamps to zero', () => {
     expect(predictRemoteTime(null)).toBeNull();
     expect(predictRemoteTime({ time: 1, isPlaying: true, at: 5000 }, 1000)).toBe(1);

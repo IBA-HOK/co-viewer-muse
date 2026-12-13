@@ -528,4 +528,56 @@ describe('useRoomSync · SYNC_PING media identity', () => {
     expect(controller.play).toHaveBeenCalled();
     expect(controller.pause).not.toHaveBeenCalled();
   });
+
+  it('defers a manual resync while the host ping is buffering', () => {
+    const controller: PlayerController = {
+      ...makeController(true),
+      getCurrentTime: vi.fn(() => 50),
+    };
+    const { result } = mountGuest(controller);
+    selectFirstVideo(result);
+    vi.clearAllMocks();
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'SYNC_PING',
+          platform: 'youtube',
+          videoId: 'first000001',
+          currentTime: 50,
+          isPlaying: true,
+          sentAt: Date.now(),
+          buffering: true,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(8_000);
+      result.current.resyncNow();
+    });
+    // No seek to the frozen 50s + 8s prediction; wait for the host to recover.
+    expect(controller.seekTo).not.toHaveBeenCalled();
+    expect(result.current.syncResyncing).toBe(true);
+
+    act(() => {
+      result.current.handleIncoming(
+        {
+          type: 'SYNC_PING',
+          platform: 'youtube',
+          videoId: 'first000001',
+          currentTime: 51,
+          isPlaying: true,
+          sentAt: Date.now(),
+          buffering: false,
+          senderId: 'host-1',
+        },
+        'host-1'
+      );
+    });
+    expect(controller.seekTo).toHaveBeenCalledWith(51);
+    expect(result.current.syncResyncing).toBe(false);
+  });
 });

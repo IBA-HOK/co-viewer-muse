@@ -262,6 +262,11 @@ export interface RemoteClock {
   isPlaying: boolean;
   /** Local `Date.now()` when the timestamp was received. */
   at: number;
+  /**
+   * The host was rebuffering when this timestamp was taken. Its position is
+   * frozen, so elapsed time must not be added to it.
+   */
+  buffering?: boolean;
 }
 
 export function predictRemoteTime(
@@ -269,6 +274,7 @@ export function predictRemoteTime(
   now: number = Date.now()
 ): number | null {
   if (!clock) return null;
+  if (clock.buffering) return Math.max(0, clock.time);
   const elapsed = clock.isPlaying ? Math.max(0, now - clock.at) / 1000 : 0;
   return Math.max(0, clock.time + elapsed);
 }

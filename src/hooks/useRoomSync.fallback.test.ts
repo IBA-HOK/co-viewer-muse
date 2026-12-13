@@ -168,6 +168,40 @@ describe('useRoomSync · low-performance guest fallback', () => {
     expect(controller.seekTo).toHaveBeenLastCalledWith(35);
   });
 
+  it('does not resync to a predicted position while the host is rebuffering', () => {
+    const { result } = mountGuest();
+    const controller = makeController(0);
+    joinWithSnapshot(result, controller);
+    controller.state.time = 50;
+
+    // The host's playhead is frozen at 50s while it rebuffers.
+    act(() => {
+      result.current.handleIncoming(ping(50, true, undefined, true), 'host-1');
+    });
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+
+    // Eight seconds later a naive prediction would seek to 58s, ahead of the
+    // stopped host. The manual resync must wait for a playable ping instead.
+    act(() => {
+      vi.advanceTimersByTime(8_000);
+    });
+    act(() => {
+      result.current.resyncNow();
+    });
+    expect(controller.seekTo).toHaveBeenCalledTimes(1);
+    expect(controller.seekTo).not.toHaveBeenCalledWith(58);
+    expect(result.current.syncResyncing).toBe(true);
+
+    // The host recovers at 51s: the first non-buffering ping aligns the guest
+    // to the actual position (even though 50→51 is inside the base tolerance).
+    act(() => {
+      result.current.handleIncoming(ping(51, true, undefined, false), 'host-1');
+    });
+    expect(controller.seekTo).toHaveBeenCalledTimes(2);
+    expect(controller.seekTo).toHaveBeenLastCalledWith(51);
+    expect(result.current.syncResyncing).toBe(false);
+  });
+
   it('widens the tolerance for a device whose seek needed 8s to recover', () => {
     const { result } = mountGuest();
     const controller = makeController(0);

@@ -291,6 +291,13 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
    * takes over instead of silently accepting the residual lag.
    */
   const resyncBoostRef = useRef(false);
+  /**
+   * A manual resync requested while the host was rebuffering: the next
+   * playable (non-buffering) SYNC_PING must align to its actual position once,
+   * instead of seeking to a predicted position that the frozen host never
+   * reached.
+   */
+  const resyncForceSeekRef = useRef(false);
   const [syncFallbackLevel, setSyncFallbackLevel] = useState(0);
   const [syncResyncing, setSyncResyncing] = useState(false);
   const [syncToleranceLag, setSyncToleranceLag] = useState(0);
@@ -797,6 +804,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
 
   const clearResyncPending = useCallback(() => {
     setSyncResyncing(false);
+    resyncForceSeekRef.current = false;
     if (resyncTimerRef.current != null) {
       window.clearTimeout(resyncTimerRef.current);
       resyncTimerRef.current = null;
@@ -810,6 +818,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     resyncTimerRef.current = window.setTimeout(() => {
       resyncTimerRef.current = null;
       resyncBoostRef.current = false;
+      resyncForceSeekRef.current = false;
       setSyncResyncing(false);
     }, 20000);
   }, []);
@@ -1334,8 +1343,16 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           if (driveModeRef.current && !isHost) break;
           if (!isHost && msg.buffering === true) {
             // The host is rebuffering and its position is frozen: keep the
-            // playing state in sync but do not chase the stale position.
+            // playing state in sync but do not chase the stale position. The
+            // clock must still record the frozen position and flag itself so
+            // `predictRemoteTime` does not extrapolate past it.
             setPlayingState(msg.isPlaying);
+            remoteClockRef.current = {
+              time: msg.currentTime,
+              isPlaying: msg.isPlaying,
+              at: Date.now(),
+              buffering: true,
+            };
             break;
           }
           const pingAt = Date.now();
@@ -1348,6 +1365,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
               time: msg.currentTime,
               isPlaying: msg.isPlaying,
               at: pingAt,
+              buffering: false,
             };
           }
           if (!currentMediaRef.current) break;
@@ -1357,6 +1375,11 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           const drift = Math.abs(local - msg.currentTime);
           const hostSeekPending = pendingHostSeekRef.current;
           const resyncBoost = resyncBoostRef.current;
+          // A resync requested during a host rebuffer is applied to the first
+          // playable ping, even when the drift is inside the normal tolerance:
+          // the user explicitly asked to align with the host's actual position.
+          const forceResync = resyncForceSeekRef.current;
+          if (forceResync) resyncForceSeekRef.current = false;
           if (hostSeekPending) {
             // The host deliberately moved: the fallback's "do not chase" rule
             // no longer applies, and the normal (not adaptive) tolerance is
@@ -1369,7 +1392,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
           // A host seek or an explicit user resync is checked against the base
           // tolerance instead, so it is not silently absorbed.
           const threshold =
-            hostSeekPending || resyncBoost || !msg.isPlaying
+            hostSeekPending || resyncBoost || forceResync || !msg.isPlaying
               ? SYNC_DRIFT_THRESHOLD
               : effectiveDriftThreshold(controller.getSeekRecoveryMs?.() ?? 0);
           const buffering = controller.isBuffering?.() ?? false;
@@ -1379,7 +1402,7 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
             threshold,
             at: pingAt,
           });
-          if (decision.action === 'correct') {
+          if (decision.action === 'correct' || forceResync) {
             // A correction is starting; the tolerated-lag notice is transient.
             setSyncToleranceLag(0);
             setCurrentTime(msg.currentTime);
@@ -1394,10 +1417,14 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
               // start a settle window, do not add a fallback strike.
               driftGuardRef.current!.noteSeek(pingAt);
               pendingHostSeekRef.current = false;
+            } else if (forceResync) {
+              // A deferred manual resync is a fresh seek, not a failed
+              // automatic correction.
+              driftGuardRef.current!.noteSeek(pingAt);
             } else {
               driftGuardRef.current!.noteCorrection(pingAt);
             }
-            if (resyncBoost) {
+            if (resyncBoost || forceResync) {
               resyncBoostRef.current = false;
               clearResyncPending();
             }
@@ -2503,6 +2530,15 @@ export function useRoomSync(opts: UseRoomSyncOptions): UseRoomSyncResult {
     guard.clearHold();
     publishFallbackLevel(at);
     if (!controller) return;
+    if (clock?.buffering) {
+      // The host's position is frozen while it rebuffers, so predicting
+      // forward would seek past where the host actually stopped. Wait for the
+      // next playable (non-buffering) ping and align to its real position.
+      resyncForceSeekRef.current = true;
+      resyncBoostRef.current = true;
+      markResyncPending();
+      return;
+    }
     const target = predictRemoteTime(clock, at);
     if (target == null) {
       // No authoritative host timestamp yet: ask for a fresh snapshot instead
