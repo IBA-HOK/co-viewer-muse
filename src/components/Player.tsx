@@ -133,6 +133,61 @@ function YouTubeInner(props: PlayerProps) {
   );
 }
 
+/**
+ * Shared error copy/actions for the normal and AUDIO ONLY Niconico layouts.
+ * Extracted so the hidden-iframe (audio only) branch cannot drift from the
+ * regular overlay: both need the detail, the watch-page escape hatch and the
+ * in-place reload recovery.
+ */
+function NiconicoErrorContent(
+  props: PlayerProps & {
+    error: { title: string; detail: string };
+    insecureContext: boolean;
+  },
+) {
+  return (
+    <>
+      <p className="nothing-mono text-xs font-medium tracking-widest text-[var(--nothing-red)]">{props.error.title}</p>
+      <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
+        {props.error.detail}
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <a
+          href={toWatchUrl({ platform: 'niconico', videoId: props.videoId ?? '' })}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+        >
+          ニコニコで開く ↗
+        </a>
+        {props.videoId && (
+          <button
+            type="button"
+            onClick={() => {
+              const controller = props.controllerRef.current;
+              if (controller?.reloadMedia) controller.reloadMedia();
+              else controller?.loadMedia(props.videoId as string);
+            }}
+            className="nothing-mono border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-1 text-xs tracking-widest text-[var(--nothing-text)] hover:bg-[var(--nothing-surface-hover)]"
+          >
+            再読み込み
+          </button>
+        )}
+      </div>
+      {!props.isHost && (
+        <p className="max-w-md text-[11px] leading-relaxed text-amber-300/90">
+          ※ ホスト側では視聴できても、視聴制限のある動画はゲスト側のブラウザでは再生できない場合があります。
+        </p>
+      )}
+      {props.insecureContext && (
+        <p className="max-w-md text-[11px] leading-relaxed text-amber-300/90">
+          ※ このアプリが http://IPアドレス で開かれている場合、ニコニコの埋め込み再生は HTTPS または localhost での接続を必要とします。
+        </p>
+      )}
+    </>
+  );
+}
+
 function NiconicoInner(props: PlayerProps) {
   const nc = useNiconicoPlayer({
     isRemoteSyncingRef: props.isRemoteSyncingRef,
@@ -166,7 +221,9 @@ function NiconicoInner(props: PlayerProps) {
       <div className="relative w-full bg-black">
         <div ref={nc.containerRef} className="absolute h-0 w-0 overflow-hidden opacity-0" aria-hidden />
         {nc.error && (
-          <div className="nothing-mono p-4 text-center text-xs text-[var(--nothing-red)]">{nc.error.title}</div>
+          <div className="flex flex-col items-center justify-center gap-3 bg-black/90 p-4 text-center">
+            <NiconicoErrorContent {...props} error={nc.error} insecureContext={nc.insecureContext} />
+          </div>
         )}
       </div>
     );
@@ -180,43 +237,7 @@ function NiconicoInner(props: PlayerProps) {
       />
       {nc.error && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/90 p-4 text-center">
-          <p className="nothing-mono text-xs font-medium tracking-widest text-[var(--nothing-red)]">{nc.error.title}</p>
-          <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
-            {nc.error.detail}
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <a
-              href={toWatchUrl({ platform: 'niconico', videoId: props.videoId ?? '' })}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
-            >
-              ニコニコで開く ↗
-            </a>
-            {props.videoId && (
-              <button
-                type="button"
-                onClick={() => {
-                  const controller = props.controllerRef.current;
-                  if (controller?.reloadMedia) controller.reloadMedia();
-                  else controller?.loadMedia(props.videoId as string);
-                }}
-                className="nothing-mono border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-1 text-xs tracking-widest text-[var(--nothing-text)] hover:bg-[var(--nothing-surface-hover)]"
-              >
-                再読み込み
-              </button>
-            )}
-          </div>
-          {!props.isHost && (
-            <p className="max-w-md text-[11px] leading-relaxed text-amber-300/90">
-              ※ ホスト側では視聴できても、視聴制限のある動画はゲスト側のブラウザでは再生できない場合があります。
-            </p>
-          )}
-          {nc.insecureContext && (
-            <p className="max-w-md text-[11px] leading-relaxed text-amber-300/90">
-              ※ このアプリが http://IPアドレス で開かれている場合、ニコニコの埋め込み再生は HTTPS または localhost での接続を必要とします。
-            </p>
-          )}
+          <NiconicoErrorContent {...props} error={nc.error} insecureContext={nc.insecureContext} />
         </div>
       )}
     </div>
