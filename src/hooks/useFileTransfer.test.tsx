@@ -254,7 +254,7 @@ describe('useFileTransfer', () => {
     });
   }, 15000);
 
-  it('rejects an oversized offer and asks for the manual flow', async () => {
+  it('rejects an oversized offer with a distribution error', async () => {
     const { file, meta } = await makeLocalFile();
     const channels = createChannelPair();
     const guest = renderHook(() =>
@@ -296,7 +296,8 @@ describe('useFileTransfer', () => {
     const status = guest.result.current.status;
     expect(status.phase).toBe('error');
     if (status.phase === 'error') {
-      expect(status.fallbackToManual).toBe(true);
+      expect(status.message).toContain('配布できません');
+      expect(status.retryable).toBe(false);
     }
 
     act(() => guest.unmount());

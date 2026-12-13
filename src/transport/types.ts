@@ -21,8 +21,8 @@ export type TransportFileChannelEvent =
 
 /**
  * Optional binary-capable side channel. PeerJS implements it with a dedicated
- * DataConnection label; a JSON bus such as MQTT leaves it undefined so callers
- * fall back to the manual local-file flow.
+ * DataConnection label; a JSON bus such as MQTT leaves it undefined, so local
+ * files cannot be distributed over it.
  */
 export interface TransportFileChannel {
   /** Open (or reuse) the file channel to `peerId`. */

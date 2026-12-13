@@ -11,11 +11,13 @@ interface LocalFilePanelProps {
   /** Queue permission (host / controller / drive mode). */
   canQueue: boolean;
   /**
-   * Whether this participant may upload. In PeerJS mode only the host is the
-   * uploader; MQTT keeps the existing "everyone picks their own copy" flow and
-   * leaves this at `canQueue` (the default).
+   * Whether this participant may upload. Only the host uploads, and only on
+   * a transport with a binary side channel: the file is then distributed to
+   * every guest in the background.
    */
   canUpload?: boolean;
+  /** Why uploading is unavailable (e.g. MQTT has no distribution channel). */
+  uploadDisabledReason?: string;
   /** Called after the picked file has been probed. */
   onAddFile: (file: File, meta: LocalMediaMeta) => void;
 }
@@ -28,6 +30,7 @@ interface LocalFilePanelProps {
 export default function LocalFilePanel({
   canQueue,
   canUpload,
+  uploadDisabledReason,
   onAddFile,
 }: LocalFilePanelProps) {
   const uploadEnabled = canUpload ?? canQueue;
@@ -131,7 +134,8 @@ export default function LocalFilePanel({
           className="nothing-mono w-full text-[10px] tracking-widest text-[var(--nothing-text-dim)]"
           data-testid="local-file-host-only"
         >
-          このルームではホストがファイルを追加します。
+          {uploadDisabledReason ??
+            'このルームではホストがファイルを追加し、全員に配布します。'}
         </p>
       )}
       {error && (

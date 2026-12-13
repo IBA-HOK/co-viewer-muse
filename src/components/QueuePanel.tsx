@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { QueueItem } from '../types';
 import { formatBytes, formatDuration } from '../localFile';
 
-export type LocalQueueStatus = 'selected' | 'unselected' | 'confirm';
+export type LocalQueueStatus = 'ready' | 'waiting';
 
 interface QueuePanelProps {
   queue: QueueItem[];
@@ -14,7 +14,7 @@ interface QueuePanelProps {
   onPrev: () => void;
   onRemove: (id: string) => void;
   onMove: (from: number, to: number) => void;
-  /** Per-local-item selection state, keyed by queue item id. */
+  /** Per-local-item distribution state, keyed by queue item id. */
   localStatus?: Record<string, LocalQueueStatus>;
 }
 
@@ -31,9 +31,8 @@ const PLATFORM_LABEL: Record<QueueItem['platform'], string> = {
 };
 
 const LOCAL_STATUS_LABEL: Record<LocalQueueStatus, string> = {
-  selected: '選択済み',
-  unselected: '未選択',
-  confirm: '要確認',
+  ready: '準備済み',
+  waiting: '配布待ち',
 };
 
 export default function QueuePanel({
@@ -245,11 +244,9 @@ export default function QueuePanel({
                 {item.platform === 'local' && localStatus?.[item.id] && (
                   <span
                     className={`nothing-mono shrink-0 border px-1 py-0.5 text-[9px] tracking-widest ${
-                      localStatus[item.id] === 'confirm'
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                        : localStatus[item.id] === 'selected'
-                          ? 'border-[var(--nothing-border)] bg-black text-[var(--nothing-text-dim)]'
-                          : 'border-[var(--nothing-border)] bg-black text-[var(--nothing-text-faint)]'
+                      localStatus[item.id] === 'ready'
+                        ? 'border-[var(--nothing-border)] bg-black text-[var(--nothing-text-dim)]'
+                        : 'border-[var(--nothing-border)] bg-black text-[var(--nothing-text-faint)]'
                     }`}
                   >
                     {LOCAL_STATUS_LABEL[localStatus[item.id]]}

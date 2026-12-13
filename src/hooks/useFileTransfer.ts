@@ -48,7 +48,7 @@ export interface CurrentLocalFile {
 }
 
 export interface UseFileTransferOptions {
-  /** False for MQTT mode: the existing "everyone picks their own copy" flow. */
+  /** False for MQTT mode, which has no binary side channel for distribution. */
   enabled: boolean;
   isHost: boolean;
   myId: string | null;
@@ -60,10 +60,23 @@ export interface UseFileTransferOptions {
   currentLocal: CurrentLocalFile | null;
   /** Host: the next local item, prefetched in the background (#82). */
   prefetchLocal?: CurrentLocalFile | null;
+  /**
+   * Host: every queued local item with a bound file. All of them are
+   * distributed to guests in the background (paced, lowest priority), so a
+   * guest never has to pick the same file manually. Supersedes
+   * `prefetchLocal` when provided.
+   */
+  queuedLocals?: CurrentLocalFile[];
   /** Guest: videoId of the local item the host is currently playing. */
   activeVideoId: string | null;
   /** Guest: videoId of the next local item to receive in the background. */
   prefetchVideoId?: string | null;
+  /**
+   * Guest: videoIds of every local item in the queue. Background offers for
+   * any of them are accepted and stored until the item becomes current.
+   * Supersedes `prefetchVideoId` when provided.
+   */
+  queuedVideoIds?: string[];
   /** Guest: false once the host connection is known to be down. */
   connectionAlive?: boolean;
   /** Guest: does this device already have a verified copy bound? */
@@ -260,17 +273,42 @@ function statusFromOffer(
 }
 
 /**
+ * Host: the background-distribution set — every queued local item except the
+ * one currently playing (that one uses the playback purpose). Falls back to
+ * the single next-item prefetch when no queue list is provided.
+ */
+function backgroundLocals(opts: UseFileTransferOptions): CurrentLocalFile[] {
+  const queued =
+    opts.queuedLocals ??
+    (opts.prefetchLocal ? [opts.prefetchLocal] : []);
+  const seen = new Set<string>();
+  return queued.filter((local) => {
+    if (local.videoId === opts.currentLocal?.videoId) return false;
+    if (seen.has(local.videoId)) return false;
+    seen.add(local.videoId);
+    return true;
+  });
+}
+
+/** Guest: videoIds whose background offers are accepted. */
+function backgroundVideoIds(opts: UseFileTransferOptions): Set<string> {
+  const ids = new Set(opts.queuedVideoIds ?? []);
+  if (opts.prefetchVideoId) ids.add(opts.prefetchVideoId);
+  return ids;
+}
+
+/**
  * Host-orchestrated file distribution for the PeerJS transport.
  *
  * The host never sends file bytes over the sync connection: control frames and
  * chunks use a dedicated labelled DataConnection exposed by
- * `transport.fileChannel`. Guests can only receive; the manual local-select
- * flow remains available when this hook is disabled (MQTT / overlarge file).
+ * `transport.fileChannel`. Guests can only receive: every queued local item
+ * is distributed in the background, so there is no manual file picking.
  *
  * Three transfer purposes share the same connection and protocol:
  * - `playback` + `full`: the current item (#80/#81).
  * - `playback` + `preview`: the 240p rendition sent first (#83).
- * - `prefetch` + `full`: the next queue item, paced in the background (#82).
+ * - `prefetch` + `full`: queued items, paced in the background (#82).
  */
 export function useFileTransfer(
   opts: UseFileTransferOptions
@@ -283,8 +321,10 @@ export function useFileTransfer(
     peers,
     currentLocal,
     prefetchLocal = null,
+    queuedLocals,
     activeVideoId,
     prefetchVideoId = null,
+    queuedVideoIds,
     connectionAlive = true,
     channel,
     maxBytes,
@@ -433,6 +473,7 @@ export function useFileTransfer(
             [
               optsRef.current.activeVideoId,
               optsRef.current.prefetchVideoId,
+              ...(optsRef.current.queuedVideoIds ?? []),
             ]
           );
         }
@@ -509,11 +550,9 @@ export function useFileTransfer(
     ): boolean => {
       const currentOpts = optsRef.current;
       if (offer.purpose === 'prefetch') {
-        const prefetch = currentOpts.prefetchLocal ?? null;
-        return (
-          !!prefetch &&
-          prefetch.videoId === local.videoId &&
-          prefetch.file === local.file
+        return backgroundLocals(currentOpts).some(
+          (queued) =>
+            queued.videoId === local.videoId && queued.file === local.file
         );
       }
       const current = currentOpts.currentLocal;
@@ -776,20 +815,30 @@ export function useFileTransfer(
               if (!currentOpts.peers.includes(peerId)) break;
               // An explicit retry lifts the user-cancel suppression.
               suppressedOffersRef.current.delete(`${peerId}:${data.videoId}`);
-              const local = currentOpts.currentLocal;
-              if (!local || local.videoId !== data.videoId) break;
+              const local =
+                currentOpts.currentLocal?.videoId === data.videoId
+                  ? currentOpts.currentLocal
+                  : (backgroundLocals(currentOpts).find(
+                      (queued) => queued.videoId === data.videoId
+                    ) ?? null);
+              if (!local) break;
               const preview = previewCacheRef.current;
               const isRequestStillCurrent = (): boolean => {
                 const latest = optsRef.current;
-                const latestCurrent = latest.currentLocal;
+                const stillQueued =
+                  (latest.currentLocal?.videoId === local.videoId &&
+                    latest.currentLocal?.file === local.file) ||
+                  backgroundLocals(latest).some(
+                    (queued) =>
+                      queued.videoId === local.videoId &&
+                      queued.file === local.file
+                  );
                 return (
                   latest.enabled &&
                   latest.isHost &&
                   !!latest.channel &&
                   latest.peers.includes(peerId) &&
-                  !!latestCurrent &&
-                  latestCurrent.videoId === local.videoId &&
-                  latestCurrent.file === local.file
+                  stillQueued
                 );
               };
               void (async () => {
@@ -855,7 +904,7 @@ export function useFileTransfer(
             const isPreview = rendition === 'preview';
 
             if (isPrefetch) {
-              if (currentOpts.prefetchVideoId !== data.videoId) {
+              if (!backgroundVideoIds(currentOpts).has(data.videoId)) {
                 sendControl(peerId, {
                   type: 'FILE_CANCEL',
                   transferId: data.transferId,
@@ -911,10 +960,8 @@ export function useFileTransfer(
                 phase: 'error',
                 videoId: data.videoId,
                 meta: data.meta,
-                message:
-                  'ファイルが大きすぎるため自動受信できません。各自の端末でファイルを選択してください。',
+                message: 'ファイルが大きすぎるため配布できません。',
                 retryable: false,
-                fallbackToManual: true,
               });
               return;
             }
@@ -1149,7 +1196,6 @@ export function useFileTransfer(
                   meta: done.meta,
                   message: '受信したファイルのサイズが一致しません。',
                   retryable: true,
-                  fallbackToManual: true,
                 };
                 if (isPrefetch) setPrefetchStatusSafe(failed);
                 else if (isPreview) setPreviewStatusSafe(failed);
@@ -1211,7 +1257,6 @@ export function useFileTransfer(
                   meta: done.meta,
                   message: '受信したファイルをホストのファイルと照合できませんでした。',
                   retryable: true,
-                  fallbackToManual: true,
                 };
                 if (isPrefetch) setPrefetchStatusSafe(failed);
                 else if (isPreview) setPreviewStatusSafe(failed);
@@ -1309,7 +1354,6 @@ export function useFileTransfer(
           meta: incoming.meta,
           message,
           retryable: true,
-          fallbackToManual: false,
         };
         if (incoming.purpose === 'prefetch') setPrefetchStatusSafe(failed);
         else if (incoming.rendition === 'preview') setPreviewStatusSafe(failed);
@@ -1439,6 +1483,7 @@ export function useFileTransfer(
             [
               optsRef.current.activeVideoId,
               optsRef.current.prefetchVideoId,
+              ...(optsRef.current.queuedVideoIds ?? []),
             ]
           );
           cancelIncoming(incoming, 'host-disconnected', false);
@@ -1461,11 +1506,15 @@ export function useFileTransfer(
 
   // Host: a queue change invalidates the guest's explicit cancellation, so
   // the next channel open may auto-offer again.
+  const queuedKey = (queuedLocals ?? [])
+    .map((local) => local.videoId)
+    .join(',');
   const previousQueueRef = useRef<{
     currentVideoId?: string;
     currentFile?: File;
     prefetchVideoId?: string;
     prefetchFile?: File;
+    queuedKey?: string;
   } | null>(null);
   useEffect(() => {
     const previous = previousQueueRef.current;
@@ -1474,7 +1523,8 @@ export function useFileTransfer(
       (previous.currentVideoId !== currentLocal?.videoId ||
         previous.currentFile !== currentLocal?.file ||
         previous.prefetchVideoId !== prefetchLocal?.videoId ||
-        previous.prefetchFile !== prefetchLocal?.file)
+        previous.prefetchFile !== prefetchLocal?.file ||
+        previous.queuedKey !== queuedKey)
     ) {
       suppressedOffersRef.current.clear();
     }
@@ -1483,12 +1533,14 @@ export function useFileTransfer(
       currentFile: currentLocal?.file,
       prefetchVideoId: prefetchLocal?.videoId,
       prefetchFile: prefetchLocal?.file,
+      queuedKey,
     };
   }, [
     currentLocal?.videoId,
     currentLocal?.file,
     prefetchLocal?.videoId,
     prefetchLocal?.file,
+    queuedKey,
   ]);
 
   // Host: reconcile every desired transfer job. A queue change cancels any
@@ -1497,7 +1549,7 @@ export function useFileTransfer(
     if (!enabled || !isHost || !channel) return;
     let cancelled = false;
     const current = optsRef.current.currentLocal;
-    const prefetch = optsRef.current.prefetchLocal ?? null;
+    const background = backgroundLocals(optsRef.current);
     const limit = optsRef.current.maxBytes ?? getMaxTransferBytes();
     const isTooLarge = (local: CurrentLocalFile | null) =>
       !!local &&
@@ -1511,10 +1563,10 @@ export function useFileTransfer(
           !isTooLarge(current) &&
           entry.videoId === current.videoId) ||
         (entry.purpose === 'prefetch' &&
-          !!prefetch &&
-          !isTooLarge(prefetch) &&
-          prefetch.videoId !== current?.videoId &&
-          entry.videoId === prefetch.videoId);
+          background.some(
+            (queued) =>
+              !isTooLarge(queued) && entry.videoId === queued.videoId
+          ));
       if (
         entry.file.size > limit ||
         entry.meta.sizeBytes > limit
@@ -1525,16 +1577,14 @@ export function useFileTransfer(
       }
     }
 
-    // Background prefetch is intentionally offered first and paced.
-    if (
-      prefetch &&
-      !isTooLarge(prefetch) &&
-      prefetch.videoId !== current?.videoId
-    ) {
+    // Background distribution of every queued item is offered first and
+    // paced; playback transfers to the same peer take priority when sending.
+    for (const queued of background) {
+      if (isTooLarge(queued)) continue;
       for (const peerId of peers) {
         if (peerId === myId) continue;
-        if (isSuppressed(peerId, prefetch.videoId)) continue;
-        void offerToPeer(peerId, prefetch, {
+        if (isSuppressed(peerId, queued.videoId)) continue;
+        void offerToPeer(peerId, queued, {
           purpose: 'prefetch',
           rendition: 'full',
         });
@@ -1606,6 +1656,7 @@ export function useFileTransfer(
     prefetchLocal?.videoId,
     prefetchLocal?.file,
     prefetchLocal?.meta,
+    queuedLocals,
     peersKey,
     myId,
     maxBytes,
@@ -1620,7 +1671,7 @@ export function useFileTransfer(
     if (isHost) return;
     for (const incoming of [...incomingRef.current.values()]) {
       if (incoming.purpose === 'prefetch') {
-        if (prefetchVideoId !== incoming.videoId) {
+        if (!backgroundVideoIds(optsRef.current).has(incoming.videoId)) {
           cancelIncoming(incoming, 'queue-changed', true);
         }
         continue;
@@ -1637,6 +1688,7 @@ export function useFileTransfer(
   }, [
     activeVideoId,
     prefetchVideoId,
+    queuedVideoIds,
     cancelIncoming,
     isHost,
     stopKeptPreview,

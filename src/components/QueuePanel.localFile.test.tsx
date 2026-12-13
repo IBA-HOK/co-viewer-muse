@@ -80,9 +80,9 @@ describe('QueuePanel · local files', () => {
     expect(screen.queryByText('local-abcdefgh')).toBeNull();
   });
 
-  it('shows the selection status badge when provided', () => {
-    renderQueue({ localStatus: { [LOCAL_ITEM.id]: 'confirm' } });
-    expect(screen.getByText('要確認')).toBeTruthy();
+  it('shows the distribution status badge when provided', () => {
+    renderQueue({ localStatus: { [LOCAL_ITEM.id]: 'waiting' } });
+    expect(screen.getByText('配布待ち')).toBeTruthy();
   });
 
   it('removes and reorders local items like any other queue item', () => {

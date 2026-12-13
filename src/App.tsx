@@ -22,15 +22,8 @@ import {
   createLocalMediaId,
   hostLocalFileMatch,
   matchLocalFile,
-  probeLocalMedia,
-  verifyLocalMediaIntegrity,
   type LocalMatchResult,
 } from './localFile';
-import {
-  isAudioLikeFile,
-  needsAudioTranscode,
-  transcodeAudio,
-} from './transcodeAudio';
 import { useFileTransfer, type CurrentLocalFile } from './hooks/useFileTransfer';
 import { getMaxTransferBytes } from './transfer/fileTransfer';
 import type { LocalQueueStatus } from './components/QueuePanel';
@@ -104,12 +97,6 @@ interface LocalFileEntry {
   streaming?: boolean;
 }
 
-interface PendingLocalFile {
-  videoId: string;
-  file: File;
-  meta: LocalMediaMeta;
-  match: LocalMatchResult;
-}
 
 export default function App() {
   const roomIdFromUrl = useRoomIdFromUrl();
@@ -167,13 +154,7 @@ export default function App() {
 
   // Local file registry: `File` objects + object URLs never leave this device.
   const localFilesRef = useRef<Map<string, LocalFileEntry>>(new Map());
-  // Per-videoId generation of the guest's manual file selection. A slower
-  // probe/verify for an older selection must not overwrite a newer one.
-  const localSelectionSeqRef = useRef<Map<string, number>>(new Map());
-  const previousLocalQueueVideoIdsRef = useRef<Set<string>>(new Set());
   const [localFilesVersion, setLocalFilesVersion] = useState(0);
-  const [localPending, setLocalPending] = useState<PendingLocalFile | null>(null);
-  const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   /** Guest: current video whose automatic receive prompt was dismissed. */
   const [dismissedTransferVideoId, setDismissedTransferVideoId] = useState<
     string | null
@@ -487,11 +468,10 @@ export default function App() {
   );
 
   /**
-   * Bind a selected file to a local queue item, revoking any previous URL.
-   * `requestState` defaults to true because most callers (manual selection,
-   * confirmation, full receive of the current item) need to align the position
-   * immediately; a background prefetch receive passes false so it does not
-   * reload/seek the item that is still playing.
+   * Bind a distributed file to a local queue item, revoking any previous URL.
+   * `requestState` defaults to true because a full receive of the current
+   * item needs to align the position immediately; a background receive
+   * passes false so it does not reload/seek the item that is still playing.
    */
   const bindLocalFile = useCallback(
     (
@@ -512,15 +492,6 @@ export default function App() {
         match,
       });
       setLocalFilesVersion((v) => v + 1);
-      setLocalPending((pending) =>
-        pending && pending.videoId === videoId ? null : pending
-      );
-      setLocalErrors((prev) => {
-        if (!prev[videoId]) return prev;
-        const next = { ...prev };
-        delete next[videoId];
-        return next;
-      });
       // A guest that just selected the file should not wait up to 3s for the
       // next SYNC_PING: ask the host for the current position immediately.
       if (requestState && !transport.isHost) roomSync.onGuestReady();
@@ -552,143 +523,6 @@ export default function App() {
     [bindLocalFile, roomSync]
   );
 
-  /** Guest path: probe the selected copy and compare it with the host's meta. */
-  const handleSelectLocalFile = useCallback(
-    async (videoId: string, file: File) => {
-      const selectionSeq =
-        (localSelectionSeqRef.current.get(videoId) ?? 0) + 1;
-      localSelectionSeqRef.current.set(videoId, selectionSeq);
-      const isLatestSelection = () =>
-        localSelectionSeqRef.current.get(videoId) === selectionSeq;
-
-      const hostItem = roomSync.queue.find(
-        (q) => q.platform === 'local' && q.videoId === videoId
-      );
-      if (!hostItem?.local) return;
-      try {
-        // Formats like .m4a/AAC may not play in this browser's media
-        // element. Convert the selected copy to MP3 locally for playback,
-        // while matching/integrity below still use the original file's
-        // size, name, and bytes against the host's metadata.
-        let playbackFile = file;
-        let meta: LocalMediaMeta;
-        if (needsAudioTranscode(file)) {
-          playbackFile = await transcodeAudio(file);
-          if (!isLatestSelection()) return;
-          const probed = await probeLocalMedia(playbackFile);
-          meta = {
-            ...probed,
-            fileName: file.name,
-            sizeBytes: file.size,
-            mimeType: file.type,
-          };
-        } else {
-          try {
-            meta = await probeLocalMedia(file);
-          } catch (probeErr) {
-            if (!isAudioLikeFile(file)) throw probeErr;
-            playbackFile = await transcodeAudio(file);
-            if (!isLatestSelection()) return;
-            const probed = await probeLocalMedia(playbackFile);
-            meta = {
-              ...probed,
-              fileName: file.name,
-              sizeBytes: file.size,
-              mimeType: file.type,
-            };
-          }
-        }
-        if (!isLatestSelection()) return;
-        // The host shares a sampled fingerprint with the metadata. Verify the
-        // selected bytes when it is available so a same-size / duration / name
-        // re-encode is not accepted as the host's file. Empty files keep the
-        // metadata-only behaviour (the fingerprint cannot match them).
-        let integrityUnverified = false;
-        if (hostItem.local.integrity && file.size > 0) {
-          try {
-            const integrityOk = await verifyLocalMediaIntegrity(
-              file,
-              hostItem.local.integrity
-            );
-            if (!isLatestSelection()) return;
-            if (!integrityOk) {
-              setLocalErrors((prev) => ({
-                ...prev,
-                [videoId]:
-                  'ホストのファイルと内容が一致しません。別のファイルを選択してください。',
-              }));
-              setLocalPending((pending) =>
-                pending && pending.videoId === videoId ? null : pending
-              );
-              return;
-            }
-          } catch {
-            if (!isLatestSelection()) return;
-            // Hashing is unavailable (old browser / insecure context). Fall
-            // back to the metadata comparison instead of blocking selection.
-            integrityUnverified = true;
-          }
-        }
-        let match = matchLocalFile(hostItem.local, meta);
-        if (integrityUnverified) {
-          const warning = '内容を照合できないためメタデータで判定しました。';
-          match = {
-            ...match,
-            message: match.message ? `${match.message}\n${warning}` : warning,
-          };
-        }
-        if (!match.canBind) {
-          if (!isLatestSelection()) return;
-          setLocalErrors((prev) => ({
-            ...prev,
-            [videoId]: match.message ?? 'このファイルは使用できません。',
-          }));
-          setLocalPending((pending) =>
-            pending && pending.videoId === videoId ? null : pending
-          );
-          return;
-        }
-        if (match.requiresConfirmation) {
-          if (!isLatestSelection()) return;
-          setLocalPending({ videoId, file: playbackFile, meta, match });
-          setLocalErrors((prev) => {
-            if (!prev[videoId]) return prev;
-            const next = { ...prev };
-            delete next[videoId];
-            return next;
-          });
-          return;
-        }
-        if (!isLatestSelection()) return;
-        bindLocalFile(videoId, playbackFile, meta, match);
-      } catch (err) {
-        if (!isLatestSelection()) return;
-        setLocalErrors((prev) => ({
-          ...prev,
-          [videoId]:
-            err instanceof Error
-              ? err.message
-              : 'このファイルを読み込めませんでした。',
-        }));
-      }
-    },
-    [bindLocalFile, roomSync.queue]
-  );
-
-  const handleConfirmLocalFile = useCallback(() => {
-    if (!localPending) return;
-    bindLocalFile(
-      localPending.videoId,
-      localPending.file,
-      localPending.meta,
-      localPending.match
-    );
-  }, [bindLocalFile, localPending]);
-
-  const handleCancelLocalFile = useCallback(() => {
-    setLocalPending(null);
-  }, []);
-
   // A local item removes its object URL when it leaves the queue; the final
   // unmount revokes everything that is still bound.
   useEffect(() => {
@@ -697,16 +531,6 @@ export default function App() {
         .filter((q) => q.platform === 'local')
         .map((q) => q.videoId)
     );
-    // Removing a queue item invalidates any probe/verify still in flight for
-    // it, so its late result cannot resurrect the item's local state.
-    for (const videoId of previousLocalQueueVideoIdsRef.current) {
-      if (liveVideoIds.has(videoId)) continue;
-      localSelectionSeqRef.current.set(
-        videoId,
-        (localSelectionSeqRef.current.get(videoId) ?? 0) + 1
-      );
-    }
-    previousLocalQueueVideoIdsRef.current = liveVideoIds;
     let changed = false;
     for (const [videoId, entry] of Array.from(localFilesRef.current.entries())) {
       if (liveVideoIds.has(videoId)) continue;
@@ -726,15 +550,6 @@ export default function App() {
     },
     []
   );
-
-  // Drop a pending confirmation when its queue item disappears.
-  useEffect(() => {
-    if (!localPending) return;
-    const stillQueued = roomSync.queue.some(
-      (q) => q.platform === 'local' && q.videoId === localPending.videoId
-    );
-    if (!stillQueued) setLocalPending(null);
-  }, [localPending, roomSync.queue]);
 
   const localFileState = useMemo(
     () => ({ version: localFilesVersion, files: localFilesRef.current }),
@@ -780,15 +595,10 @@ export default function App() {
     ? localFileState.files.get(nextLocalItem.videoId)
     : undefined;
 
-  const currentLocalPending =
-    currentLocalItem && localPending?.videoId === currentLocalItem.videoId
-      ? localPending
-      : null;
-
   /**
    * File distribution needs a binary side channel. The selected star transport
-   * (PeerJS, including the MQTT fallback) has one; the MQTT bus does not, so it
-   * keeps the manual per-device file selection flow.
+   * (PeerJS, including the MQTT fallback) has one; the MQTT bus does not, so
+   * local files cannot be distributed there at all.
    */
   const fileTransferEnabled = (transport.topology ?? 'star') === 'star';
 
@@ -869,15 +679,6 @@ export default function App() {
         streaming: true,
       });
       setLocalFilesVersion((v) => v + 1);
-      setLocalPending((pending) =>
-        pending && pending.videoId === videoId ? null : pending
-      );
-      setLocalErrors((prev) => {
-        if (!prev[videoId]) return prev;
-        const next = { ...prev };
-        delete next[videoId];
-        return next;
-      });
       // Fetch the host's current position for the newly playable stream, just
       // as a locally selected file does.
       if (!transport.isHost) roomSync.onGuestReady();
@@ -934,6 +735,34 @@ export default function App() {
     };
   }, [transport.isHost, nextLocalItem, nextLocalEntry]);
 
+  /**
+   * Every queued local item this device holds a file for. The host
+   * distributes all of them to guests in the background, so guests never
+   * pick the same file manually; the current item uses the playback purpose
+   * and the rest are paced background transfers.
+   */
+  const queuedLocalsForTransfer = useMemo<CurrentLocalFile[]>(() => {
+    if (!transport.isHost) return [];
+    const locals: CurrentLocalFile[] = [];
+    for (const item of roomSync.queue) {
+      if (item.platform !== 'local' || !item.local) continue;
+      const entry = localFileState.files.get(item.videoId);
+      if (!entry?.file) continue;
+      locals.push({ videoId: item.videoId, file: entry.file, meta: item.local });
+    }
+    return locals;
+    // localFileState.version changes whenever a file is bound/unbound.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transport.isHost, roomSync.queue, localFileState]);
+
+  const queuedLocalVideoIds = useMemo(
+    () =>
+      roomSync.queue
+        .filter((q) => q.platform === 'local')
+        .map((q) => q.videoId),
+    [roomSync.queue]
+  );
+
   const fileTransfer = useFileTransfer({
     enabled: fileTransferEnabled,
     isHost: transport.isHost,
@@ -942,8 +771,10 @@ export default function App() {
     peers: transferPeers,
     currentLocal: currentLocalForTransfer,
     prefetchLocal: prefetchLocalForTransfer,
+    queuedLocals: queuedLocalsForTransfer,
     activeVideoId: currentLocalItem?.videoId ?? null,
     prefetchVideoId: nextLocalItem?.videoId ?? null,
+    queuedVideoIds: queuedLocalVideoIds,
     connectionAlive: transport.connected,
     hasLocalFile,
     channel: peerTransport.fileChannel,
@@ -990,9 +821,8 @@ export default function App() {
     // limit must not produce a receive error in either case.
     if (!fileTransferEnabled || transport.isHost) return { phase: 'idle' as const };
     if (currentLocalTooLarge && currentLocalItem?.local) {
-      // A selected preview can dismiss the synthesized too-large error even
-      // though there is no transfer to cancel. Keep showing the manual fallback
-      // while the file is still unselected.
+      // A dismissed prompt hides the synthesized too-large error even though
+      // there is no transfer to cancel.
       if (
         currentLocalEntry &&
         dismissedTransferVideoId === currentLocalItem.videoId
@@ -1003,10 +833,8 @@ export default function App() {
         phase: 'error' as const,
         videoId: currentLocalItem.videoId,
         meta: currentLocalItem.local,
-        message:
-          'ファイルが大きすぎるため自動受信できません。各自の端末でファイルを選択してください。',
+        message: 'ファイルが大きすぎるため配布できません。',
         retryable: false,
-        fallbackToManual: true,
       };
     }
     const status = fileTransfer.status;
@@ -1027,13 +855,12 @@ export default function App() {
     const status: Record<string, LocalQueueStatus> = {};
     for (const item of roomSync.queue) {
       if (item.platform !== 'local') continue;
-      if (localPending?.videoId === item.videoId) status[item.id] = 'confirm';
-      else status[item.id] = localFileState.files.has(item.videoId)
-        ? 'selected'
-        : 'unselected';
+      status[item.id] = localFileState.files.has(item.videoId)
+        ? 'ready'
+        : 'waiting';
     }
     return status;
-  }, [roomSync.queue, localPending, localFileState]);
+  }, [roomSync.queue, localFileState]);
 
   const resolveLocalUrl = useCallback(
     (videoId: string) => localFilesRef.current.get(videoId)?.url ?? null,
@@ -1497,28 +1324,9 @@ export default function App() {
               localMeta={currentLocalItem?.local}
               localFileUrl={currentLocalEntry?.url ?? null}
               localMatch={currentLocalEntry?.match ?? null}
-              localPending={
-                currentLocalPending
-                  ? {
-                      meta: currentLocalPending.meta,
-                      match: currentLocalPending.match,
-                    }
-                  : null
-              }
-              localError={
-                currentLocalItem
-                  ? localErrors[currentLocalItem.videoId] ?? null
-                  : null
-              }
               localResolveUrl={resolveLocalUrl}
-              onSelectLocalFile={(file) => {
-                if (currentLocalItem) {
-                  void handleSelectLocalFile(currentLocalItem.videoId, file);
-                }
-              }}
-              onConfirmLocalFile={handleConfirmLocalFile}
-              onCancelLocalFile={handleCancelLocalFile}
               localTransfer={localTransferStatus}
+              localDistributionEnabled={fileTransferEnabled}
               localTransferEnabled={
                 fileTransferEnabled &&
                 !transport.isHost &&
@@ -1595,9 +1403,12 @@ export default function App() {
                 <LocalFilePanel
                   canQueue={roomSync.canQueue}
                   canUpload={
+                    fileTransferEnabled && transport.isHost && roomSync.canQueue
+                  }
+                  uploadDisabledReason={
                     fileTransferEnabled
-                      ? transport.isHost && roomSync.canQueue
-                      : roomSync.canQueue
+                      ? undefined
+                      : 'この接続方式ではローカルファイルを配布できません。'
                   }
                   onAddFile={handleAddLocalFile}
                 />
@@ -1877,9 +1688,12 @@ export default function App() {
               <LocalFilePanel
                 canQueue={roomSync.canQueue}
                 canUpload={
+                  fileTransferEnabled && transport.isHost && roomSync.canQueue
+                }
+                uploadDisabledReason={
                   fileTransferEnabled
-                    ? transport.isHost && roomSync.canQueue
-                    : roomSync.canQueue
+                    ? undefined
+                    : 'この接続方式ではローカルファイルを配布できません。'
                 }
                 onAddFile={handleAddLocalFile}
               />

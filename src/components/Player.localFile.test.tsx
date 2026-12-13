@@ -11,7 +11,6 @@ import type {
   LocalPlayerEvent,
   PlayerController,
 } from '../types';
-import type { LocalMatchResult } from '../localFile';
 
 const META: LocalMediaMeta = {
   fileName: 'holiday.mp4',
@@ -24,9 +23,6 @@ function renderPlayer(overrides: Partial<PlayerProps> = {}) {
   const controllerRef = { current: null } as MutableRefObject<PlayerController | null>;
   const isRemoteSyncingRef = { current: false } as MutableRefObject<boolean>;
   const reportLocalEvent = vi.fn<(e: LocalPlayerEvent) => void>();
-  const onSelectLocalFile = vi.fn();
-  const onConfirmLocalFile = vi.fn();
-  const onCancelLocalFile = vi.fn();
   const props: PlayerProps = {
     platform: 'local',
     videoId: 'local-abcdefgh',
@@ -38,11 +34,6 @@ function renderPlayer(overrides: Partial<PlayerProps> = {}) {
     localMeta: META,
     localFileUrl: null,
     localMatch: null,
-    localPending: null,
-    localError: null,
-    onSelectLocalFile,
-    onConfirmLocalFile,
-    onCancelLocalFile,
     ...overrides,
   };
   const view = render(<Player {...props} />);
@@ -50,9 +41,6 @@ function renderPlayer(overrides: Partial<PlayerProps> = {}) {
     ...view,
     props,
     controllerRef,
-    onSelectLocalFile,
-    onConfirmLocalFile,
-    onCancelLocalFile,
   };
 }
 
@@ -67,22 +55,21 @@ afterEach(() => {
 });
 
 describe('Player · local file', () => {
-  it('shows the unselected prompt with the host metadata', () => {
+  it('shows the distribution wait prompt with the host metadata and no picker', () => {
     renderPlayer();
     expect(screen.getByTestId('local-file-unselected')).toBeTruthy();
-    expect(screen.getByText('LOCAL FILE · 未選択')).toBeTruthy();
     expect(screen.getByText('holiday.mp4')).toBeTruthy();
     expect(screen.getByText(/121 KB/)).toBeTruthy();
-    expect(screen.getByTestId('local-file-input')).toBeTruthy();
+    expect(screen.getByText('ホストからの受信待ち')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
 
-  it('passes the selected File to onSelectLocalFile', () => {
-    const { onSelectLocalFile } = renderPlayer();
-    const file = new File(['abc'], 'holiday.mp4', { type: 'video/mp4' });
-    fireEvent.change(screen.getByTestId('local-file-input'), {
-      target: { files: [file] },
-    });
-    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
+  it('shows that distribution is unavailable on transports without a binary channel', () => {
+    renderPlayer({ localDistributionEnabled: false });
+    expect(
+      screen.getByText('この接続方式ではローカルファイルを配布できません。')
+    ).toBeTruthy();
+    expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
 
   it('renders the video when a file is bound', () => {
@@ -111,48 +98,12 @@ describe('Player · local file', () => {
     expect(screen.queryByText('手元のファイルが終了しました（ルームは継続）')).toBeNull();
   });
 
-  it('shows a duration-mismatch warning and confirms explicitly', () => {
-    const match: LocalMatchResult = {
-      status: 'duration-mismatch',
-      canBind: true,
-      requiresConfirmation: true,
-      suppressEnd: true,
-      message: '再生時間がホストと一致しません（ホスト 90.0s / 手元 60.0s）。',
-    };
-    const { onConfirmLocalFile, onCancelLocalFile } = renderPlayer({
-      localPending: { meta: { ...META, durationSec: 60 }, match },
-    });
-
-    expect(screen.getByText(/再生時間がホストと一致しません/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'このファイルを使用' }));
-    expect(onConfirmLocalFile).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '選び直す' }));
-    expect(onCancelLocalFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows a selection error with a reselect affordance', () => {
-    renderPlayer({
-      localError: 'サイズが一致しません。別のファイルを選択してください。',
-    });
-    expect(screen.getByText(/サイズが一致しません/)).toBeTruthy();
-    expect(screen.getByTestId('local-file-input')).toBeTruthy();
-  });
-
-  it('lets a viewer select a local file before one is bound', () => {
-    const { onSelectLocalFile } = renderPlayer({
-      canControl: false,
-      localFileUrl: null,
-    });
-    // The viewer shield must not cover the file picker while the item is
-    // unselected, otherwise a Viewer can never join the playback.
+  it('shows a viewer the distribution wait prompt without a picker', () => {
+    renderPlayer({ canControl: false, localFileUrl: null });
     expect(screen.queryByTestId('viewer-input-shield')).toBeNull();
-    const file = new File(['abc'], 'holiday.mp4', { type: 'video/mp4' });
-    fireEvent.change(screen.getByTestId('local-file-input'), {
-      target: { files: [file] },
-    });
-    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
+    expect(screen.getByText('ホストからの受信待ち')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-input')).toBeNull();
   });
-
   it('keeps the viewer shield over a local video', () => {
     renderPlayer({ canControl: false, localFileUrl: 'blob:selected' });
     expect(screen.getByTestId('viewer-input-shield')).toBeTruthy();
@@ -233,8 +184,8 @@ describe('Player · local file', () => {
     expect(video.parentElement?.className).toContain('h-0');
   });
 
-  it('shows a decode error and reselect affordance in audio-only drive mode', () => {
-    const { onSelectLocalFile } = renderPlayer({
+  it('shows a decode error in audio-only drive mode', () => {
+    renderPlayer({
       isHost: true,
       driveMode: true,
       audioOnly: true,
@@ -247,14 +198,8 @@ describe('Player · local file', () => {
     fireEvent.error(video);
 
     expect(screen.getByText(/ファイルを再生できませんでした/)).toBeTruthy();
-    expect(screen.getByTestId('local-file-reselect')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-reselect')).toBeNull();
     expect(video.parentElement?.className).not.toContain('h-0');
-
-    const file = new File(['abc'], 'other.mp4', { type: 'video/mp4' });
-    fireEvent.change(screen.getByTestId('local-file-reselect'), {
-      target: { files: [file] },
-    });
-    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
   });
 
   it('shows the host transfer wait state instead of a file picker', () => {
@@ -289,7 +234,6 @@ describe('Player · local file', () => {
       meta: META,
       message: '照合できませんでした。',
       retryable: true,
-      fallbackToManual: false,
     };
     renderPlayer({
       localTransferEnabled: true,
@@ -310,7 +254,6 @@ describe('Player · local file', () => {
       meta: META,
       message: '照合できませんでした。',
       retryable: true,
-      fallbackToManual: false,
     };
     renderPlayer({
       localTransferEnabled: true,
@@ -352,7 +295,6 @@ describe('Player · local file', () => {
       meta: META,
       message: '受信したファイルをホストのファイルと照合できませんでした。',
       retryable: true,
-      fallbackToManual: false,
     };
     renderPlayer({
       localFileUrl: 'blob:preview',
@@ -365,7 +307,7 @@ describe('Player · local file', () => {
     expect(screen.getByText(/照合できませんでした/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '再試行' }));
     expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('local-file-reselect')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-reselect')).toBeNull();
   });
 
   it('offers a retry over the preview when the transfer is cancelled', () => {
@@ -397,7 +339,6 @@ describe('Player · local file', () => {
       meta: META,
       message: 'ファイルが大きすぎるため自動受信できません。',
       retryable: false,
-      fallbackToManual: true,
     };
     const { rerender, props } = renderPlayer({
       localFileUrl: 'blob:preview',
@@ -462,24 +403,23 @@ describe('Player · local file', () => {
     expect(screen.queryByTestId('local-transfer-error')).toBeNull();
   });
 
-  it('falls back to the manual picker for an oversized file', () => {
+  it('shows an error without a manual picker for an oversized file', () => {
     const status: FileTransferStatus = {
       phase: 'error',
       videoId: 'local-abcdefgh',
       meta: META,
       message: 'ファイルが大きすぎるため自動受信できません。',
       retryable: false,
-      fallbackToManual: true,
     };
     renderPlayer({
       localTransferEnabled: true,
       localTransfer: status,
     });
-    expect(screen.getByTestId('local-file-input')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-input')).toBeNull();
     expect(screen.getByText(/大きすぎる/)).toBeTruthy();
   });
 
-  it('offers both retry and the manual picker after a verification failure', () => {
+  it('offers retry without a manual picker after a verification failure', () => {
     const onRetryLocalTransfer = vi.fn();
     const status: FileTransferStatus = {
       phase: 'error',
@@ -487,7 +427,6 @@ describe('Player · local file', () => {
       meta: META,
       message: '受信したファイルをホストのファイルと照合できませんでした。',
       retryable: true,
-      fallbackToManual: true,
     };
     renderPlayer({
       localTransferEnabled: true,
@@ -496,65 +435,8 @@ describe('Player · local file', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: '再試行' }));
     expect(onRetryLocalTransfer).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('local-file-input')).toBeTruthy();
+    expect(screen.queryByTestId('local-file-input')).toBeNull();
     expect(screen.getByText(/照合できませんでした/)).toBeTruthy();
-  });
-
-  it('shows a replacement duration warning over the bound video and confirms once', () => {
-    const match: LocalMatchResult = {
-      status: 'duration-mismatch',
-      canBind: true,
-      requiresConfirmation: true,
-      suppressEnd: true,
-      message: '再生時間がホストと一致しません（ホスト 90.0s / 手元 60.0s）。',
-    };
-    const { onConfirmLocalFile } = renderPlayer({
-      localFileUrl: 'blob:selected',
-      localPending: { meta: { ...META, durationSec: 60 }, match },
-    });
-
-    expect(screen.getByTestId('local-file-video')).toBeTruthy();
-    expect(screen.getByTestId('local-file-status')).toBeTruthy();
-    expect(screen.getByText(/再生時間がホストと一致しません/)).toBeTruthy();
-    const confirm = screen.getByRole('button', { name: 'このファイルを使用' });
-    fireEvent.click(confirm);
-    expect(onConfirmLocalFile).toHaveBeenCalledTimes(1);
-    // The bound file stays mounted until the parent binds the candidate.
-    expect(screen.getByTestId('local-file-video')).toBeTruthy();
-  });
-
-  it('cancels a replacement selection and keeps the bound video', () => {
-    const match: LocalMatchResult = {
-      status: 'duration-mismatch',
-      canBind: true,
-      requiresConfirmation: true,
-      suppressEnd: true,
-      message: '再生時間がホストと一致しません。',
-    };
-    const { onCancelLocalFile } = renderPlayer({
-      localFileUrl: 'blob:selected',
-      localPending: { meta: { ...META, durationSec: 60 }, match },
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: '選び直す' }));
-    expect(onCancelLocalFile).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('local-file-video')).toBeTruthy();
-  });
-
-  it('shows a selection error over the bound video and allows reselecting', () => {
-    const { onSelectLocalFile } = renderPlayer({
-      localFileUrl: 'blob:selected',
-      localError: 'サイズが一致しません。別のファイルを選択してください。',
-    });
-
-    expect(screen.getByTestId('local-file-video')).toBeTruthy();
-    expect(screen.getByTestId('local-file-status')).toBeTruthy();
-    expect(screen.getByText(/サイズが一致しません/)).toBeTruthy();
-    const file = new File(['abc'], 'other.mp4', { type: 'video/mp4' });
-    fireEvent.change(screen.getByTestId('local-file-reselect'), {
-      target: { files: [file] },
-    });
-    expect(onSelectLocalFile).toHaveBeenCalledWith(file);
   });
 
   it('does not mount a local video for a drive-mode guest', () => {

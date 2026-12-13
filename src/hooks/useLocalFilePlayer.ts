@@ -36,7 +36,7 @@ function describeMediaError(el: HTMLVideoElement): string {
   const code = el.error?.code;
   switch (code) {
     case 1:
-      return '読み込みが中断されました。もう一度ファイルを選択してください。';
+      return '読み込みが中断されました。再受信してください。';
     case 2:
       return 'ネットワークエラーでファイルを読み込めませんでした。再選択してください。';
     case 3:
@@ -44,7 +44,7 @@ function describeMediaError(el: HTMLVideoElement): string {
     case 4:
       return 'この形式はブラウザで再生できません。別の形式で再選択してください。';
     default:
-      return 'ファイルを再生できませんでした。もう一度ファイルを選択してください。';
+      return 'ファイルを再生できませんでした。再受信してください。';
   }
 }
 
@@ -421,7 +421,7 @@ export function useLocalFilePlayer(
         el.src = url;
         el.load();
       } catch {
-        setError('ファイルを読み込めませんでした。もう一度ファイルを選択してください。');
+        setError('ファイルを読み込めませんでした。再受信してください。');
       }
     },
     [armLoadSuppression, clearSuppression]

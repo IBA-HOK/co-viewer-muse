@@ -336,4 +336,71 @@ describe('useFileTransfer background prefetch (#82)', () => {
       guest.unmount();
     });
   }, 20000);
+
+  it('distributes every queued local item in the background, not just the next one', async () => {
+    const a = await makeLocalFile('a.mp4', 40_000);
+    const b = await makeLocalFile('b.mp4', 60_000);
+    const c = await makeLocalFile('c.mp4', 80_000);
+    const currentA: CurrentLocalFile = {
+      videoId: 'local-aaaaaaaa',
+      file: a.file,
+      meta: a.meta,
+    };
+    const nextB: CurrentLocalFile = {
+      videoId: 'local-bbbbbbbb',
+      file: b.file,
+      meta: b.meta,
+    };
+    const laterC: CurrentLocalFile = {
+      videoId: 'local-cccccccc',
+      file: c.file,
+      meta: c.meta,
+    };
+    const channels = createChannelPair();
+    const received = new Map<string, File>();
+    const onFileReceived = vi.fn((videoId: string, file: File) => {
+      received.set(videoId, file);
+    });
+
+    const host = renderHook(() =>
+      useFileTransfer({
+        ...hostOptions(currentA, nextB, channels.host, onFileReceived, 0),
+        queuedLocals: [currentA, nextB, laterC],
+      })
+    );
+    const guest = renderHook(() =>
+      useFileTransfer({
+        ...guestOptions(
+          'local-aaaaaaaa',
+          'local-bbbbbbbb',
+          channels.guest,
+          onFileReceived
+        ),
+        queuedVideoIds: [
+          'local-aaaaaaaa',
+          'local-bbbbbbbb',
+          'local-cccccccc',
+        ],
+      })
+    );
+
+    act(() => channels.connect());
+
+    // C is neither current nor next, yet it arrives in the background so the
+    // guest never has to pick the same file manually.
+    await waitFor(
+      () => {
+        expect(received.has('local-aaaaaaaa')).toBe(true);
+        expect(received.has('local-bbbbbbbb')).toBe(true);
+        expect(received.has('local-cccccccc')).toBe(true);
+      },
+      { timeout: 15000 }
+    );
+    expect(received.get('local-cccccccc')?.size).toBe(c.file.size);
+
+    act(() => {
+      host.unmount();
+      guest.unmount();
+    });
+  }, 25000);
 });

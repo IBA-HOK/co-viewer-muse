@@ -243,7 +243,7 @@ describe('App · file transfer follows the selected sync transport', () => {
     expect(mocks.playerProps?.localTransferEnabled).toBe(false);
   });
 
-  it('keeps the too-large fallback for a PeerJS guest', () => {
+  it('shows a too-large distribution error for a PeerJS guest', () => {
     (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
     mocks.peerTransport = makeTransport('star', true, false);
 
@@ -262,13 +262,11 @@ describe('App · file transfer follows the selected sync transport', () => {
 
     expect(mocks.playerProps?.localTransfer).toMatchObject({
       phase: 'error',
-      fallbackToManual: true,
-      message:
-        'ファイルが大きすぎるため自動受信できません。各自の端末でファイルを選択してください。',
+      message: 'ファイルが大きすぎるため配布できません。',
     });
   });
 
-  it('dismisses the too-large fallback once a preview file is selected', () => {
+  it('dismisses the too-large error once a preview file is received', () => {
     (import.meta.env as Record<string, unknown>).VITE_TRANSPORT = 'peerjs';
     mocks.peerTransport = makeTransport('star', true, false);
 
@@ -285,7 +283,6 @@ describe('App · file transfer follows the selected sync transport', () => {
 
     expect(mocks.playerProps?.localTransfer).toMatchObject({
       phase: 'error',
-      fallbackToManual: true,
     });
 
     const options = mocks.transferOptions[mocks.transferOptions.length - 1];
@@ -300,7 +297,6 @@ describe('App · file transfer follows the selected sync transport', () => {
     expect(mocks.playerProps?.localFileUrl).toBeTruthy();
     expect(mocks.playerProps?.localTransfer).toMatchObject({
       phase: 'error',
-      fallbackToManual: true,
     });
 
     act(() => {

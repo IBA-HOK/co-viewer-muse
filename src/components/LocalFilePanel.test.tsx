@@ -167,7 +167,7 @@ describe('LocalFilePanel', () => {
       (screen.getByTestId('local-file-panel-input') as HTMLInputElement).disabled
     ).toBe(true);
     expect(screen.getByTestId('local-file-host-only').textContent).toContain(
-      'ホストがファイルを追加します'
+      'ホストがファイルを追加し、全員に配布します'
     );
     expect(screen.queryByTestId('local-file-readonly')).toBeNull();
   });

@@ -16,11 +16,6 @@ import {
   type QueueItem,
 } from '../types';
 
-export interface LocalFilePending {
-  meta: LocalMediaMeta;
-  match: LocalMatchResult;
-}
-
 export interface PlayerProps {
   platform: Platform | null;
   videoId: string | null;
@@ -49,22 +44,17 @@ export interface PlayerProps {
   // ── local file source ──
   /** Host-shared metadata for the current local item. */
   localMeta?: LocalMediaMeta;
-  /** Object URL for the locally selected copy, or null while unselected. */
+  /** Object URL for the distributed copy, or null while it is in flight. */
   localFileUrl?: string | null;
   /** Match result of the bound file (null until a file is bound). */
   localMatch?: LocalMatchResult | null;
-  /** Candidate file awaiting explicit confirmation (duration mismatch). */
-  localPending?: LocalFilePending | null;
-  /** Selection / probe error to show in the local prompt. */
-  localError?: string | null;
   /** Resolve a videoId to its bound object URL (used by the local player). */
   localResolveUrl?: (videoId: string) => string | null;
-  onSelectLocalFile?: (file: File) => void;
-  onConfirmLocalFile?: () => void;
-  onCancelLocalFile?: () => void;
   /** Guest receive state when the host distributes the file over PeerJS. */
   localTransfer?: FileTransferStatus | null;
-  /** True when the guest should receive automatically instead of picking. */
+  /** True when this transport can distribute local files at all. */
+  localDistributionEnabled?: boolean;
+  /** True when the guest is receiving this item automatically. */
   localTransferEnabled?: boolean;
   onRetryLocalTransfer?: () => void;
   onCancelLocalTransfer?: () => void;
@@ -271,80 +261,6 @@ function NiconicoInner(props: PlayerProps) {
   );
 }
 
-function LocalFilePicker(props: {
-  onSelectLocalFile?: (file: File) => void;
-  label: string;
-  testId: string;
-}) {
-  return (
-    <label className="nothing-mono inline-flex cursor-pointer items-center gap-1.5 border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-1 text-xs tracking-widest text-[var(--nothing-text)] hover:bg-[var(--nothing-surface-hover)]">
-      {props.label}
-      <input
-        type="file"
-        accept="video/*,audio/*"
-        data-testid={props.testId}
-        className="sr-only"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) props.onSelectLocalFile?.(file);
-          e.currentTarget.value = '';
-        }}
-      />
-    </label>
-  );
-}
-
-/**
- * Pending-candidate confirmation and selection-error copy shared by the
- * unselected prompt and the already-bound player. Keeping the markup in one
- * place ensures a replacement selection is just as visible as the initial one.
- */
-function LocalFileStatusNotice(props: {
-  pending?: LocalFilePending | null;
-  error?: string | null;
-  onConfirmLocalFile?: () => void;
-  onCancelLocalFile?: () => void;
-}) {
-  const pending = props.pending;
-  return (
-    <>
-      {pending && (
-        <div className="w-full max-w-md space-y-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left">
-          <p className="nothing-mono text-[11px] leading-relaxed text-amber-300">
-            ⚠ {pending.match.message}
-          </p>
-          <p className="nothing-mono truncate text-[10px] text-[var(--nothing-text-dim)]">
-            {pending.meta.fileName} · {formatBytes(pending.meta.sizeBytes)} ·{' '}
-            {formatDuration(pending.meta.durationSec)}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={props.onConfirmLocalFile}
-              className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
-            >
-              このファイルを使用
-            </button>
-            <button
-              type="button"
-              onClick={props.onCancelLocalFile}
-              className="nothing-mono border border-[var(--nothing-border)] bg-black px-3 py-1 text-xs tracking-widest text-[var(--nothing-text-dim)] hover:text-[var(--nothing-text)]"
-            >
-              選び直す
-            </button>
-          </div>
-        </div>
-      )}
-
-      {props.error && (
-        <p className="nothing-mono max-w-md border border-[var(--nothing-red)]/30 bg-[var(--nothing-red-dim)] px-2 py-1 text-xs text-[var(--nothing-red)]">
-          ⚠ {props.error}
-        </p>
-      )}
-    </>
-  );
-}
-
 function transferPhaseLabel(status: FileTransferStatus): string {
   switch (status.phase) {
     case 'offering':
@@ -368,11 +284,9 @@ function transferPhaseLabel(status: FileTransferStatus): string {
 
 function LocalFilePrompt(props: PlayerProps) {
   const meta = props.localMeta;
-  const pending = props.localPending;
   const transfer: FileTransferStatus = props.localTransfer ?? { phase: 'idle' };
-  const tooLargeFallback =
-    transfer.phase === 'error' && transfer.fallbackToManual;
-  const autoReceive = !!props.localTransferEnabled && !tooLargeFallback;
+  const distributionEnabled = props.localDistributionEnabled ?? true;
+  const autoReceive = distributionEnabled && !!props.localTransferEnabled;
   const showProgress =
     autoReceive &&
     (transfer.phase === 'transferring' ||
@@ -396,7 +310,8 @@ function LocalFilePrompt(props: PlayerProps) {
         <span className="text-lg text-[var(--nothing-text-dim)]">◇</span>
       </div>
       <p className="nothing-label" data-testid="local-file-phase">
-        LOCAL FILE · {autoReceive ? transferPhaseLabel(transfer) : '未選択'}
+        LOCAL FILE ·{' '}
+        {distributionEnabled ? transferPhaseLabel(transfer) : '配布不可'}
       </p>
       {meta && (
         <div className="space-y-1">
@@ -447,7 +362,7 @@ function LocalFilePrompt(props: PlayerProps) {
           </p>
         )}
 
-      {autoReceive &&
+      {distributionEnabled &&
         (transfer.phase === 'error' || transfer.phase === 'cancelled') && (
           <div className="w-full max-w-md space-y-2 border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-2">
             <p
@@ -473,7 +388,6 @@ function LocalFilePrompt(props: PlayerProps) {
                   </button>
                 )}
               {props.onDismissLocalTransfer &&
-                !tooLargeFallback &&
                 (transfer.phase === 'error' || transfer.phase === 'cancelled') && (
                   <button
                     type="button"
@@ -501,46 +415,20 @@ function LocalFilePrompt(props: PlayerProps) {
           </button>
         )}
 
-      {!autoReceive && (
-        <>
-          {tooLargeFallback && transfer.phase === 'error' && (
-            <div className="flex max-w-md flex-col items-center gap-2">
-              <p className="nothing-mono text-[11px] leading-relaxed text-[var(--nothing-text-muted)]">
-                {transfer.message}
-              </p>
-              {transfer.retryable && props.onRetryLocalTransfer && (
-                <button
-                  type="button"
-                  onClick={props.onRetryLocalTransfer}
-                  className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
-                >
-                  再試行
-                </button>
-              )}
-            </div>
-          )}
-          <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
-            ホストと同じファイルを選択してください。
+      {!distributionEnabled && (
+        <p className="max-w-md text-xs leading-relaxed text-[var(--nothing-text-muted)]">
+          この接続方式ではローカルファイルを配布できません。
+        </p>
+      )}
+
+      {distributionEnabled &&
+        !autoReceive &&
+        transfer.phase !== 'error' &&
+        transfer.phase !== 'cancelled' && (
+          <p className="nothing-mono text-xs text-[var(--nothing-text-muted)]">
+            ホストからの受信待ち
           </p>
-        </>
-      )}
-
-      {!autoReceive && (
-        <LocalFileStatusNotice
-          pending={pending}
-          error={props.localError}
-          onConfirmLocalFile={props.onConfirmLocalFile}
-          onCancelLocalFile={props.onCancelLocalFile}
-        />
-      )}
-
-      {!autoReceive && (
-        <LocalFilePicker
-          onSelectLocalFile={props.onSelectLocalFile}
-          label="ファイルを選択"
-          testId="local-file-input"
-        />
-      )}
+        )}
     </div>
   );
 }
@@ -561,12 +449,7 @@ function LocalFileInner(props: PlayerProps) {
   // An error / pending / autoplay-blocked notice needs a visible panel even in
   // AUDIO ONLY, where the video surface is collapsed. The video element itself
   // stays hidden.
-  const hasVisibleNotice = !!(
-    local.error ||
-    local.needsGesture ||
-    props.localError ||
-    props.localPending
-  );
+  const hasVisibleNotice = !!(local.error || local.needsGesture);
   const collapsedAudioOnly = audioOnly && !hasVisibleNotice;
   const streamingStatus =
     props.localTransfer?.phase === 'streaming' ? props.localTransfer : null;
@@ -689,20 +572,6 @@ function LocalFileInner(props: PlayerProps) {
         </div>
       )}
 
-      {(props.localPending || props.localError) && (
-        <div
-          className="absolute left-2 top-2 z-30 w-[calc(100%-1rem)] max-w-md space-y-2 text-left"
-          data-testid="local-file-status"
-        >
-          <LocalFileStatusNotice
-            pending={props.localPending}
-            error={props.localError}
-            onConfirmLocalFile={props.onConfirmLocalFile}
-            onCancelLocalFile={props.onCancelLocalFile}
-          />
-        </div>
-      )}
-
       {local.needsGesture && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/70 p-4 text-center">
           <p className="nothing-mono text-xs text-[var(--nothing-text-muted)]">
@@ -723,11 +592,15 @@ function LocalFileInner(props: PlayerProps) {
           <p className="nothing-mono max-w-md text-xs text-[var(--nothing-red)]">
             ⚠ {local.error}
           </p>
-          <LocalFilePicker
-            onSelectLocalFile={props.onSelectLocalFile}
-            label="再選択"
-            testId="local-file-reselect"
-          />
+          {props.onRetryLocalTransfer && (
+            <button
+              type="button"
+              onClick={props.onRetryLocalTransfer}
+              className="nothing-mono bg-[var(--nothing-red)] px-3 py-1 text-xs tracking-widest text-white hover:bg-[var(--nothing-red-hover)]"
+            >
+              再受信
+            </button>
+          )}
         </div>
       )}
 
@@ -739,15 +612,6 @@ function LocalFileInner(props: PlayerProps) {
         </div>
       )}
 
-      {!audioOnly && (
-        <div className="absolute right-2 top-2 z-20">
-          <LocalFilePicker
-            onSelectLocalFile={props.onSelectLocalFile}
-            label="別のファイル"
-            testId="local-file-reselect"
-          />
-        </div>
-      )}
     </div>
   );
 }

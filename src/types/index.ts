@@ -101,8 +101,6 @@ export type FileTransferStatus =
       phase: 'error';
       message: string;
       retryable: boolean;
-      /** The file is too large (or unverifiable): fall back to picking locally. */
-      fallbackToManual: boolean;
     } & FileTransferBase)
   | ({
       phase: 'cancelled';
