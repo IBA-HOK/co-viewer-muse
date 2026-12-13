@@ -395,6 +395,71 @@ describe('useLocalFilePlayer · unchanged remote commands (#170)', () => {
   });
 });
 
+describe('useLocalFilePlayer · decode error PAUSE (#181)', () => {
+  function startPlaying(video: HTMLVideoElement, onLocalEvent: ReturnType<typeof vi.fn>) {
+    act(() => latest!.loadMedia('local-id-1'));
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    setMediaState(video, { currentTime: 12, paused: false, ended: false });
+    act(() => video.dispatchEvent(new Event('play')));
+    onLocalEvent.mockClear();
+  }
+
+  it('reports one PAUSE at the latest position when a playing file errors', () => {
+    const { video, onLocalEvent } = mountHook();
+    startPlaying(video, onLocalEvent);
+
+    setMediaState(video, { currentTime: 18.25 });
+    act(() => video.dispatchEvent(new Event('error')));
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PAUSE',
+      currentTime: 18.25,
+    });
+  });
+
+  it('does not repeat PAUSE when the same error fires again', () => {
+    const { video, onLocalEvent } = mountHook();
+    startPlaying(video, onLocalEvent);
+
+    setMediaState(video, { currentTime: 20 });
+    act(() => video.dispatchEvent(new Event('error')));
+    act(() => video.dispatchEvent(new Event('error')));
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PAUSE',
+      currentTime: 20,
+    });
+  });
+
+  it('does not report PAUSE when the file never started playing', () => {
+    const { video, onLocalEvent } = mountHook();
+    act(() => latest!.loadMedia('local-id-1'));
+    act(() => video.dispatchEvent(new Event('loadedmetadata')));
+    setMediaState(video, { currentTime: 5, paused: true, ended: false });
+
+    act(() => video.dispatchEvent(new Event('error')));
+
+    expect(onLocalEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not double-report when the browser fires pause after the error', () => {
+    const { video, onLocalEvent } = mountHook();
+    startPlaying(video, onLocalEvent);
+
+    setMediaState(video, { currentTime: 24, paused: true });
+    act(() => video.dispatchEvent(new Event('error')));
+    act(() => video.dispatchEvent(new Event('pause')));
+
+    expect(onLocalEvent).toHaveBeenCalledTimes(1);
+    expect(onLocalEvent).toHaveBeenCalledWith({
+      kind: 'PAUSE',
+      currentTime: 24,
+    });
+  });
+});
+
 describe('useLocalFilePlayer · end handling and autoplay', () => {
   it('reports END when the file ends normally', () => {
     const { video, onLocalEvent } = mountHook();

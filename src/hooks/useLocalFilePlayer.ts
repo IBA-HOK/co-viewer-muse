@@ -92,6 +92,12 @@ export function useLocalFilePlayer(
   /** Last observed playhead / playing state, kept across a URL swap. */
   const lastKnownTimeRef = useRef(0);
   const lastKnownPlayingRef = useRef(false);
+  /**
+   * A fatal media error already broadcast its single PAUSE. Set until a new
+   * load / explicit play, so a repeated error or the browser's trailing
+   * `pause` cannot PAUSE the room twice.
+   */
+  const errorPauseNotifiedRef = useRef(false);
   const seekStartedAtRef = useRef(0);
   const lastSeekRecoveryMsRef = useRef(0);
   const seekRecoveryAtRef = useRef(0);
@@ -239,6 +245,7 @@ export function useLocalFilePlayer(
     };
 
     const onPlay = () => {
+      errorPauseNotifiedRef.current = false;
       lastKnownPlayingRef.current = true;
       setNeedsGesture(false);
       // Leaving the ended state by playing again clears the "ended" banner.
@@ -249,6 +256,12 @@ export function useLocalFilePlayer(
 
     const onPause = () => {
       lastKnownPlayingRef.current = false;
+      // The browser fires `pause` right after a fatal error. That stopped
+      // state was already reported once by onError, so do not repeat it.
+      if (errorPauseNotifiedRef.current) {
+        clearCommandSuppression();
+        return;
+      }
       // `ended` fires after the final pause; do not report a spurious PAUSE.
       if (el.ended) return;
       emit({ kind: 'PAUSE', currentTime: el.currentTime || 0 });
@@ -305,6 +318,22 @@ export function useLocalFilePlayer(
       // An error is a definitive stopped state; publish it so guests are not
       // left waiting for a position that will never arrive.
       positionReadyRef.current = true;
+      // Only a player that had actually started playing needs to tell the
+      // room it stopped. A load / decode failure before `play` must not emit.
+      const wasPlaying =
+        lastKnownPlayingRef.current || (!el.paused && !el.ended);
+      if (wasPlaying && !errorPauseNotifiedRef.current) {
+        errorPauseNotifiedRef.current = true;
+        lastKnownPlayingRef.current = false;
+        pendingPlayRef.current = false;
+        const t = el.currentTime;
+        const time =
+          typeof t === 'number' && Number.isFinite(t)
+            ? t
+            : lastKnownTimeRef.current;
+        lastKnownTimeRef.current = time;
+        optsRef.current.onLocalEvent({ kind: 'PAUSE', currentTime: time });
+      }
       setReady(false);
       setError(describeMediaError(el));
     };
@@ -342,6 +371,7 @@ export function useLocalFilePlayer(
 
   const loadMedia = useCallback(
     (videoId: string) => {
+      errorPauseNotifiedRef.current = false;
       const el = mediaRef.current;
       const url = optsRef.current.resolveUrl(videoId);
       if (!el || !url) {
@@ -398,6 +428,7 @@ export function useLocalFilePlayer(
   );
 
   const play = useCallback(() => {
+    errorPauseNotifiedRef.current = false;
     const el = mediaRef.current;
     if (!el) return;
     if (el.readyState < 1) {
