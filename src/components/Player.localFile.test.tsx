@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { MutableRefObject } from 'react';
 import { Player, type PlayerProps } from './Player';
 import type {
@@ -183,6 +183,54 @@ describe('Player · local file', () => {
     expect(screen.getByTestId('local-file-video')).toBeTruthy();
     expect(screen.getByText('holiday.mp4')).toBeTruthy();
     expect(screen.getByText(/AUDIO ONLY/)).toBeTruthy();
+  });
+
+  it('shows the autoplay block over the AUDIO ONLY surface and retries on tap', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
+      Object.assign(new Error('blocked'), { name: 'NotAllowedError' })
+    );
+    const { controllerRef } = renderPlayer({
+      isHost: true,
+      driveMode: true,
+      audioOnly: true,
+      localFileUrl: 'blob:selected',
+    });
+
+    const video = screen.getByTestId('local-file-video') as HTMLVideoElement;
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: 4,
+    });
+    // Before the autoplay block the AUDIO ONLY surface is fully collapsed.
+    expect(video.className).toContain('h-0');
+    expect(video.parentElement?.className).toContain('h-0');
+
+    act(() => controllerRef.current!.play());
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('ブラウザの自動再生がブロックされました')
+      ).toBeTruthy();
+    });
+    const retry = screen.getByRole('button', { name: 'タップして再生' });
+    // The video element stays hidden, but its panel opens for the notice.
+    expect(video.className).toContain('h-0');
+    expect(video.parentElement?.className).not.toContain('h-0');
+
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+    });
+
+    // Once playback actually starts the notice clears and AUDIO ONLY collapses
+    // the surface again.
+    fireEvent.play(video);
+    await waitFor(() => {
+      expect(
+        screen.queryByText('ブラウザの自動再生がブロックされました')
+      ).toBeNull();
+    });
+    expect(video.parentElement?.className).toContain('h-0');
   });
 
   it('shows a decode error and reselect affordance in audio-only drive mode', () => {

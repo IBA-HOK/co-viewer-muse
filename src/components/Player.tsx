@@ -531,10 +531,12 @@ function LocalFileInner(props: PlayerProps) {
   });
 
   const audioOnly = !!props.driveMode && !!props.audioOnly && !!props.isHost;
-  // An error / pending notice needs a visible panel even in AUDIO ONLY, where
-  // the video surface is collapsed. The video element itself stays hidden.
+  // An error / pending / autoplay-blocked notice needs a visible panel even in
+  // AUDIO ONLY, where the video surface is collapsed. The video element itself
+  // stays hidden.
   const hasVisibleNotice = !!(
     local.error ||
+    local.needsGesture ||
     props.localError ||
     props.localPending
   );
@@ -674,7 +676,7 @@ function LocalFileInner(props: PlayerProps) {
         </div>
       )}
 
-      {!audioOnly && local.needsGesture && (
+      {local.needsGesture && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/70 p-4 text-center">
           <p className="nothing-mono text-xs text-[var(--nothing-text-muted)]">
             ブラウザの自動再生がブロックされました
