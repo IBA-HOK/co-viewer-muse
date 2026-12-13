@@ -240,13 +240,23 @@ export function matchLocalFile(
   }
 
   if (!durationsComparable(host, candidate)) {
+    if (host.fileName === candidate.fileName) {
+      return {
+        status: 'duration-unknown',
+        canBind: true,
+        requiresConfirmation: false,
+        suppressEnd: true,
+        message:
+          '再生時間を確認できないため、完全な一致確認はできません。ファイルサイズとファイル名で照合しました。',
+      };
+    }
     return {
       status: 'duration-unknown',
       canBind: true,
-      requiresConfirmation: false,
+      requiresConfirmation: true,
       suppressEnd: true,
       message:
-        '再生時間を確認できないため、完全な一致確認はできません。ファイルサイズとファイル名で照合しました。',
+        '再生時間を確認できず、ファイル名もホストと異なるため、サイズだけでは同一ファイルと断定できません。このファイルを使用するか確認してください。',
     };
   }
 

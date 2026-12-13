@@ -71,13 +71,28 @@ describe('matchLocalFile', () => {
     expect(result.message).toContain('サイズが一致しません');
   });
 
-  it('treats an unreadable duration as unknown and binds with a warning', () => {
+  it('accepts an unreadable duration when the file name also matches', () => {
     const result = matchLocalFile(meta({ durationSec: 0 }), meta({ durationSec: 0 }));
     expect(result.status).toBe('duration-unknown');
     expect(result.canBind).toBe(true);
     expect(result.requiresConfirmation).toBe(false);
     expect(result.suppressEnd).toBe(true);
     expect(result.message).toContain('再生時間を確認できない');
+    expect(result.message).toContain('ファイルサイズとファイル名で照合');
+  });
+
+  it('requires confirmation for an unreadable duration when the name differs', () => {
+    const result = matchLocalFile(
+      meta({ durationSec: 0 }),
+      meta({ durationSec: 0, fileName: 'renamed.mp4' })
+    );
+    expect(result.status).toBe('duration-unknown');
+    expect(result.canBind).toBe(true);
+    expect(result.requiresConfirmation).toBe(true);
+    expect(result.suppressEnd).toBe(true);
+    expect(result.message).not.toContain('ファイル名で照合');
+    expect(result.message).not.toContain('ファイル名が一致');
+    expect(result.message).toContain('ファイル名もホストと異なる');
   });
 });
 
