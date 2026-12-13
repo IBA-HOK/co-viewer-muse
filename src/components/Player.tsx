@@ -110,12 +110,30 @@ function YouTubeInner(props: PlayerProps) {
     if (audioOnly) yt.setLowQualityMode?.(true);
     else yt.setLowQualityMode?.(false);
   }, [audioOnly, yt.ready, yt.setLowQualityMode]);
+
+  const reloadFromError = () => {
+    const controller = props.controllerRef.current ?? yt;
+    if (controller?.reloadMedia) controller.reloadMedia();
+    else if (props.videoId) controller?.loadMedia(props.videoId);
+  };
+
   if (audioOnly) {
     return (
       <div className="relative w-full bg-black">
         <div ref={yt.containerRef} className="absolute h-0 w-0 overflow-hidden opacity-0" aria-hidden />
         {yt.error && (
-          <div className="nothing-mono p-4 text-center text-xs text-[var(--nothing-red)]">⚠ {yt.error}</div>
+          <div className="nothing-mono relative z-20 flex flex-col items-center gap-2 p-4 text-center text-xs text-[var(--nothing-red)]">
+            <span>⚠ {yt.error}</span>
+            {props.videoId && (
+              <button
+                type="button"
+                onClick={reloadFromError}
+                className="nothing-mono border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-1 text-xs tracking-widest text-[var(--nothing-text)] hover:bg-[var(--nothing-surface-hover)]"
+              >
+                再読み込み
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -125,8 +143,17 @@ function YouTubeInner(props: PlayerProps) {
     <div className={`youtube-host relative bg-black ${props.isFullscreen ? 'h-full w-full' : 'w-full aspect-video'}`}>
       <div ref={yt.containerRef} className="w-full h-full" />
       {yt.error && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/80 p-4 text-center">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 p-4 text-center">
           <span className="nothing-mono text-xs text-[var(--nothing-red)]">⚠ {yt.error}</span>
+          {props.videoId && (
+            <button
+              type="button"
+              onClick={reloadFromError}
+              className="nothing-mono border border-[var(--nothing-border)] bg-[var(--nothing-surface-raised)] px-3 py-1 text-xs tracking-widest text-[var(--nothing-text)] hover:bg-[var(--nothing-surface-hover)]"
+            >
+              再読み込み
+            </button>
+          )}
         </div>
       )}
     </div>

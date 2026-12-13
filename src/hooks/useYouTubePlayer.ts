@@ -152,6 +152,8 @@ export function useYouTubePlayer(
   const pendingSeekTimerRef = useRef<number | null>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
   const loadedVideoAtRef = useRef(0);
+  /** Position reported by the player when onError fired, used for recovery. */
+  const errorTimeRef = useRef(0);
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -324,18 +326,21 @@ export function useYouTubePlayer(
             const wasPlaying = isPlayingRef.current;
             isPlayingRef.current = false;
             bufferingRef.current = false;
+            // Remember where playback failed so reloadMedia can cue the same
+            // video back to that position instead of restarting from 0.
+            let time = 0;
+            try {
+              const player = playerRef.current;
+              if (player && typeof player.getCurrentTime === 'function') {
+                time = player.getCurrentTime();
+              }
+            } catch {
+              // Keep the fallback position when the API is unavailable.
+            }
+            errorTimeRef.current = time;
             // 101 / 150 = owner disabled embedding.
             setError(`YouTube再生エラー (code ${e.data})`);
             if (wasPlaying) {
-              let time = 0;
-              try {
-                const player = playerRef.current;
-                if (player && typeof player.getCurrentTime === 'function') {
-                  time = player.getCurrentTime();
-                }
-              } catch {
-                // Keep the fallback position when the API is unavailable.
-              }
               optsRef.current.onLocalEvent({ kind: 'PAUSE', currentTime: time });
             }
           },
@@ -398,6 +403,36 @@ export function useYouTubePlayer(
       }
       player.loadVideoById(videoId);
     } catch {
+    }
+  }, [clearPendingSeek, clearSeekRecoveryTimer]);
+
+  /**
+   * Explicit error recovery. Normal `loadMedia` is deduped for the same video
+   * id, so the errored player could otherwise not be revived. Clear the load
+   * bookkeeping and cue the video at the position where it failed. Cueing does
+   * not auto-play: onError already reported a PAUSE, so the room stays paused.
+   */
+  const reloadMedia = useCallback(() => {
+    const player = playerRef.current;
+    const videoId = loadedVideoIdRef.current;
+    if (!player || !videoId) return;
+    const errorTime = errorTimeRef.current;
+    loadedVideoIdRef.current = null;
+    loadedVideoAtRef.current = 0;
+    clearPendingSeek();
+    clearSeekRecoveryTimer();
+    seekRecoveringRef.current = false;
+    seekSawBufferingRef.current = false;
+    lastSeekRecoveryMsRef.current = 0;
+    seekRecoveryAtRef.current = 0;
+    bufferingRef.current = false;
+    stateRef.current = null;
+    isPlayingRef.current = false;
+    setError(null);
+    try {
+      player.cueVideoById(videoId, errorTime);
+    } catch {
+      // Ignore transient API errors while the iframe settles.
     }
   }, [clearPendingSeek, clearSeekRecoveryTimer]);
 
@@ -524,6 +559,7 @@ export function useYouTubePlayer(
     error,
     containerRef,
     loadMedia,
+    reloadMedia,
     play,
     pause,
     seekTo,
