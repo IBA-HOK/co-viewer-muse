@@ -198,6 +198,48 @@ describe('useMqttTransport', () => {
     expect(JSON.parse(payload as string).type).toBe('QUEUE_UPDATE');
   });
 
+  it('guest broadcast QUEUE_UPDATE sends a qos1 retain-false command DM to the host', () => {
+    const { result } = renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: 'host-room-123',
+        displayName: 'Guest',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const roomId = result.current.roomId as string;
+    expect(roomId).toBe('host-room-123');
+    expect(result.current.isHost).toBe(false);
+
+    const client = getMockClient();
+    const msg: SyncMessage = {
+      type: 'QUEUE_UPDATE',
+      queue: [],
+      currentId: null,
+      currentTime: 0,
+      senderId: result.current.myId as string,
+    };
+
+    act(() => {
+      result.current.broadcast(msg);
+    });
+
+    expect(client.publish).toHaveBeenCalledTimes(1);
+    const [topic, payload, opts] = client.publish.mock.calls[0] as [
+      string,
+      string,
+      { qos: number; retain: boolean },
+    ];
+    expect(topic).toBe(`co-viewer/${roomId}/dm/${roomId}`);
+    expect(topic).not.toBe(`co-viewer/${roomId}/state`);
+    expect(opts).toEqual({ qos: 1, retain: false });
+    expect(JSON.parse(payload).type).toBe('QUEUE_UPDATE');
+  });
+
   it('broadcast SYNC_PING with qos0 retain false to sync topic', () => {
     const { result } = renderHook(() =>
       useMqttTransport({

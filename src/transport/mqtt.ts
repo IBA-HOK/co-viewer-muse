@@ -35,9 +35,16 @@ function dmTopic(roomId: string, peerId: string): string {
 
 function resolvePublishTarget(
   msg: SyncMessage,
-  roomId: string
+  roomId: string,
+  isHost: boolean
 ): { topic: string; qos: 0 | 1; retain: boolean } {
   if (msg.type === 'STATE_SNAPSHOT' || msg.type === 'QUEUE_UPDATE') {
+    // Only the host may write the retained room state. A guest sends queue /
+    // state changes to the host as a command DM (the guest's roomId is the
+    // host id) so it never overwrites the authoritative retained state.
+    if (!isHost) {
+      return { topic: dmTopic(roomId, roomId), qos: 1, retain: false };
+    }
     return { topic: stateTopic(roomId), qos: 1, retain: true };
   }
   const qos: 0 | 1 = msg.type === 'SYNC_PING' ? 0 : 1;
@@ -120,7 +127,7 @@ export function useMqttTransport(opts: TransportOptions): Transport {
       if (!enabledRef.current) return;
       const rid = roomIdRef.current;
       if (!rid) return;
-      const { topic, qos, retain } = resolvePublishTarget(msg, rid);
+      const { topic, qos, retain } = resolvePublishTarget(msg, rid, isHostRef.current);
       publishJson(topic, msg, qos, retain);
     },
     [publishJson]
