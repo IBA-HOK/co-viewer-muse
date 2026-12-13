@@ -277,13 +277,40 @@ export function useMqttTransport(opts: TransportOptions): Transport {
       }
     };
 
+    // React cleanups do not run when the tab is closed, reloaded, or navigated
+    // away, so the retained state must be cleared from a pagehide handler.
+    // bfcache transitions (persisted=true) keep the page alive; leave state so
+    // it can be restored. QoS0 is best-effort: it is queued synchronously on
+    // the WebSocket and we deliberately do not wait for an unload flush.
+    const handlePageHide = (event: PageTransitionEvent) => {
+      if (event.persisted === true) return;
+      if (isHostRef.current) {
+        try {
+          client.publish(stateTopic(rid), '', { qos: 0, retain: true });
+        } catch {
+          /* noop */
+        }
+      }
+      try {
+        const payload = JSON.stringify({
+          peerId: myIdRef.current,
+          online: false,
+        });
+        client.publish(presenceTopic(rid), payload, { qos: 0, retain: false });
+      } catch {
+        /* noop */
+      }
+    };
+
     client.on('connect', handleConnect);
     client.on('message', handleMessage);
     client.on('close', handleClose);
     client.on('offline', handleClose);
     client.on('error', handleClose);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
       try {
         client.removeListener('connect', handleConnect);
         client.removeListener('message', handleMessage);

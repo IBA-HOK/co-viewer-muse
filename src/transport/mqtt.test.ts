@@ -34,6 +34,14 @@ function getOnHandler(client: { on: ReturnType<typeof vi.fn> }, event: string) {
   return entry?.[1] ?? null;
 }
 
+function dispatchPageHide(persisted: boolean) {
+  const event = new Event('pagehide') as PageTransitionEvent;
+  Object.defineProperty(event, 'persisted', { value: persisted });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+}
+
 describe('useMqttTransport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -736,6 +744,106 @@ describe('useMqttTransport', () => {
     expect(presenceCalls).toHaveLength(1);
     const [, presencePayload] = presenceCalls[0] as [string, string];
     expect(JSON.parse(presencePayload).online).toBe(false);
+  });
+
+  it('host clears retained state with best-effort qos0 on pagehide without ending the client', () => {
+    const { result } = renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: null,
+        displayName: 'Host',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const roomId = result.current.roomId as string;
+    const client = getMockClient();
+    const connectHandler = getOnHandler(client, 'connect');
+    expect(connectHandler).not.toBeNull();
+
+    act(() => {
+      connectHandler?.();
+    });
+    client.publish.mockClear();
+
+    dispatchPageHide(false);
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${roomId}/state`
+    );
+    expect(stateCalls).toHaveLength(1);
+    const [, statePayload, stateOpts] = stateCalls[0] as [
+      string,
+      string,
+      { qos: number; retain: boolean },
+    ];
+    expect(statePayload).toBe('');
+    expect(stateOpts).toMatchObject({ qos: 0, retain: true });
+    expect(client.end).not.toHaveBeenCalled();
+  });
+
+  it('host does not clear state on a bfcache pagehide (persisted=true)', () => {
+    const { result } = renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: null,
+        displayName: 'Host',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const roomId = result.current.roomId as string;
+    const client = getMockClient();
+    const connectHandler = getOnHandler(client, 'connect');
+
+    act(() => {
+      connectHandler?.();
+    });
+    client.publish.mockClear();
+
+    dispatchPageHide(true);
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === `co-viewer/${roomId}/state`
+    );
+    expect(stateCalls).toHaveLength(0);
+    expect(client.end).not.toHaveBeenCalled();
+  });
+
+  it('guest pagehide does not clear the host retained state', () => {
+    renderHook(() =>
+      useMqttTransport({
+        roomIdFromUrl: 'host-room',
+        displayName: 'Guest',
+        onMessage: vi.fn(),
+        onGuestConnected: vi.fn(),
+        onGuestDisconnected: vi.fn(),
+        onHostDisconnected: vi.fn(),
+        onConnected: vi.fn(),
+      })
+    );
+
+    const client = getMockClient();
+    const connectHandler = getOnHandler(client, 'connect');
+
+    act(() => {
+      connectHandler?.();
+    });
+    client.publish.mockClear();
+
+    dispatchPageHide(false);
+
+    const stateCalls = client.publish.mock.calls.filter(
+      ([topic]: [string]) => topic === 'co-viewer/host-room/state'
+    );
+    expect(stateCalls).toHaveLength(0);
+    expect(client.end).not.toHaveBeenCalled();
   });
 });
 
