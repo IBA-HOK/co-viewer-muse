@@ -124,6 +124,31 @@ const NICO_STATUS = {
 } as const;
 
 /**
+ * Niconico jsapi seekStatus values (`seekStatusChange` and `statusChange`):
+ * 0 = NOT_SEEK (idle / seek finished), 1 = SEEK_DRAGGING (user dragging bar),
+ * 2 = SEEKING (seek in flight).
+ */
+const NICO_SEEK_STATUS = {
+  NOT_SEEK: 0,
+  DRAGGING: 1,
+} as const;
+
+/**
+ * Short delay after `seekStatus` returns to NOT_SEEK so a trailing
+ * `playerMetadataChange` carrying the final position is applied first.
+ */
+const SEEK_COMPLETE_DEBOUNCE_MS = 150;
+/**
+ * Just after a user seek ends, the embed can re-report PLAYING/PAUSED for the
+ * resumed state; swallow those status echoes (shorter than user follow-up actions).
+ */
+const USER_SEEK_STATUS_SUPPRESS_MS = 200;
+/** Window after a programmatic seek ends to swallow its trailing status echo. */
+const PROGRAMMATIC_SEEK_TAIL_MS = 1000;
+/** Safety net so a programmatic seek echo flag never sticks forever. */
+const PROGRAMMATIC_SEEK_TIMEOUT_MS = 3000;
+
+/**
  * Maps a Niconico `playerStatus` to the room event it should broadcast.
  *
  * BUFFERING (1) is a transient network state, not a user intent, so it must
@@ -183,6 +208,17 @@ export function useNiconicoPlayer(
   // must not broadcast them to guests.
   const positionReadyRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
+  /** Latest seekStatus reported by the embed (0 = NOT_SEEK). */
+  const seekStatusRef = useRef<number>(NICO_SEEK_STATUS.NOT_SEEK);
+  const seekActiveRef = useRef(false);
+  /** True when the current seek session was started by our own `seekTo`. */
+  const seekSessionProgrammaticRef = useRef(false);
+  /** Bridges the window between `seekTo()` and the first `seekStatus` event. */
+  const programmaticSeekRef = useRef(false);
+  const programmaticSeekTimerRef = useRef<number | null>(null);
+  const seekCompleteTimerRef = useRef<number | null>(null);
+  /** Wall-clock deadline for suppressing status echoes right after a user seek. */
+  const userSeekTailUntilRef = useRef(0);
   const shouldPlayRef = useRef(false);
   // Play intent captured when the embed reports an error. The error handler
   // clears `isPlayingRef` (the room must stop), but a recovery reload still
@@ -199,6 +235,96 @@ export function useNiconicoPlayer(
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
+
+  const clearProgrammaticSeek = useCallback(() => {
+    programmaticSeekRef.current = false;
+    if (programmaticSeekTimerRef.current != null) {
+      window.clearTimeout(programmaticSeekTimerRef.current);
+      programmaticSeekTimerRef.current = null;
+    }
+  }, []);
+
+  const armProgrammaticSeekTimer = useCallback(
+    (ms: number) => {
+      programmaticSeekRef.current = true;
+      if (programmaticSeekTimerRef.current != null) {
+        window.clearTimeout(programmaticSeekTimerRef.current);
+      }
+      programmaticSeekTimerRef.current = window.setTimeout(() => {
+        programmaticSeekTimerRef.current = null;
+        programmaticSeekRef.current = false;
+      }, ms);
+    },
+    []
+  );
+
+  const armProgrammaticSeek = useCallback(() => {
+    armProgrammaticSeekTimer(PROGRAMMATIC_SEEK_TIMEOUT_MS);
+  }, [armProgrammaticSeekTimer]);
+
+  const clearSeekCompleteTimer = useCallback(() => {
+    if (seekCompleteTimerRef.current != null) {
+      window.clearTimeout(seekCompleteTimerRef.current);
+      seekCompleteTimerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Track `seekStatus` transitions from either `seekStatusChange` or
+   * `statusChange` (consecutive duplicates are ignored). A user seek emits a
+   * single `SEEK` once it settles at `NOT_SEEK`; programmatic seeks started by
+   * `controller.seekTo` are consumed as echoes and never re-broadcast.
+   */
+  const handleSeekStatus = useCallback(
+    (rawStatus: unknown) => {
+      const status = Number(rawStatus);
+      if (!Number.isFinite(status) || status === seekStatusRef.current) return;
+      const wasActive = seekActiveRef.current;
+      seekStatusRef.current = status;
+
+      if (status !== NICO_SEEK_STATUS.NOT_SEEK) {
+        if (status === NICO_SEEK_STATUS.DRAGGING) {
+          // SEEK_DRAGGING is always the user dragging the native seek bar (an
+          // API `seek` never produces it), so user intent wins over any
+          // programmatic-seek bridge flag from an earlier seek/load.
+          seekSessionProgrammaticRef.current = false;
+          clearProgrammaticSeek();
+        } else if (!wasActive) {
+          // Entering SEEKING without a preceding drag: programmatic only when
+          // our own `seekTo` is waiting for the embed to start the seek.
+          seekSessionProgrammaticRef.current = programmaticSeekRef.current;
+        }
+        seekActiveRef.current = true;
+        clearSeekCompleteTimer();
+        return;
+      }
+
+      if (!wasActive) return;
+      seekActiveRef.current = false;
+      const wasProgrammatic =
+        seekSessionProgrammaticRef.current || programmaticSeekRef.current;
+      seekSessionProgrammaticRef.current = false;
+      if (wasProgrammatic) {
+        // Keep suppression briefly so the trailing PLAYING/PAUSED emitted as
+        // playback resumes from the programmatic seek is not echoed either.
+        armProgrammaticSeekTimer(PROGRAMMATIC_SEEK_TAIL_MS);
+        return;
+      }
+
+      clearProgrammaticSeek();
+      userSeekTailUntilRef.current = Date.now() + USER_SEEK_STATUS_SUPPRESS_MS;
+      clearSeekCompleteTimer();
+      seekCompleteTimerRef.current = window.setTimeout(() => {
+        seekCompleteTimerRef.current = null;
+        if (optsRef.current.isRemoteSyncingRef.current) return;
+        optsRef.current.onLocalEvent({
+          kind: 'SEEK',
+          currentTime: currentTimeRef.current,
+        });
+      }, SEEK_COMPLETE_DEBOUNCE_MS);
+    },
+    [armProgrammaticSeekTimer, clearProgrammaticSeek, clearSeekCompleteTimer]
+  );
 
   // Create the iframe once and wire the global message listener.
   useEffect(() => {
@@ -235,6 +361,7 @@ export function useNiconicoPlayer(
           // Apply a queued seek whether the video should play or stay paused:
           // a guest joining a paused room must still land at the host position.
           if (pendingSeekRef.current != null) {
+            armProgrammaticSeek();
             postCommand(iframe, playerIdRef.current, 'seek', {
               time: Math.round(pendingSeekRef.current * 1000),
             });
@@ -267,12 +394,29 @@ export function useNiconicoPlayer(
           // Drift corrections are meaningless while the embed is loading; the
           // sync layer reads this to hold off seeks during a rebuffer.
           bufferingRef.current = status === NICO_STATUS.BUFFERING;
-          if (optsRef.current.isRemoteSyncingRef.current) break;
+          if (
+            optsRef.current.isRemoteSyncingRef.current ||
+            seekActiveRef.current ||
+            programmaticSeekRef.current ||
+            Date.now() < userSeekTailUntilRef.current
+          ) {
+            break;
+          }
           const localEvent = nicoStatusToLocalEvent(
             status,
             currentTimeRef.current,
           );
           if (localEvent) optsRef.current.onLocalEvent(localEvent);
+          break;
+        }
+        case 'seekStatusChange': {
+          handleSeekStatus(data.data?.seekStatus);
+          break;
+        }
+        case 'statusChange': {
+          if (data.data?.seekStatus !== undefined) {
+            handleSeekStatus(data.data.seekStatus);
+          }
           break;
         }
         case 'playerMetadataChange': {
@@ -309,10 +453,18 @@ export function useNiconicoPlayer(
     return () => {
       iframe.removeEventListener('load', onIframeLoad);
       window.removeEventListener('message', onMessage);
+      if (programmaticSeekTimerRef.current != null) {
+        window.clearTimeout(programmaticSeekTimerRef.current);
+        programmaticSeekTimerRef.current = null;
+      }
+      if (seekCompleteTimerRef.current != null) {
+        window.clearTimeout(seekCompleteTimerRef.current);
+        seekCompleteTimerRef.current = null;
+      }
       iframe.remove();
       iframeRef.current = null;
     };
-  }, []);
+  }, [armProgrammaticSeek, handleSeekStatus]);
 
   const loadMedia = useCallback((videoId: string) => {
     // Defensive dedupe: callers (e.g. Player.tsx effects) may re-invoke with
@@ -333,6 +485,12 @@ export function useNiconicoPlayer(
     shouldPlayRef.current = true;
     playIntentOnErrorRef.current = false;
     pendingSeekRef.current = 0;
+    clearProgrammaticSeek();
+    clearSeekCompleteTimer();
+    seekStatusRef.current = NICO_SEEK_STATUS.NOT_SEEK;
+    seekActiveRef.current = false;
+    seekSessionProgrammaticRef.current = false;
+    userSeekTailUntilRef.current = 0;
     loadedVideoIdRef.current = videoId;
     const referer = typeof window !== 'undefined' ? window.location.href : '';
     const src = buildNicoEmbedSrc(videoId, playerIdRef.current, referer, {
@@ -341,7 +499,7 @@ export function useNiconicoPlayer(
     if (iframeRef.current) {
       iframeRef.current.src = src;
     }
-  }, []);
+  }, [clearProgrammaticSeek, clearSeekCompleteTimer]);
 
   /**
    * Explicit recovery reload. Unlike `loadMedia`, this intentionally bypasses
@@ -371,24 +529,27 @@ export function useNiconicoPlayer(
   }, [loadMedia]);
 
   const play = useCallback(() => {
+    clearProgrammaticSeek();
     // Remember the intent so a play requested before the embed finishes
     // loading is replayed on `loadComplete`.
     shouldPlayRef.current = true;
     postCommand(iframeRef.current, playerIdRef.current, 'play');
-  }, []);
+  }, [clearProgrammaticSeek]);
   const pause = useCallback(() => {
+    clearProgrammaticSeek();
     // Cancel any pending auto-play from the load handshake.
     shouldPlayRef.current = false;
     postCommand(iframeRef.current, playerIdRef.current, 'pause');
-  }, []);
+  }, [clearProgrammaticSeek]);
   const seekTo = useCallback((seconds: number) => {
     // Wire protocol expects milliseconds.
+    armProgrammaticSeek();
     pendingSeekRef.current = seconds;
     postCommand(iframeRef.current, playerIdRef.current, 'seek', {
       time: Math.round(seconds * 1000),
     });
     currentTimeRef.current = seconds;
-  }, []);
+  }, [armProgrammaticSeek]);
   const getCurrentTime = useCallback(() => currentTimeRef.current, []);
   const getIsPlaying = useCallback(() => isPlayingRef.current, []);
   const isPositionReady = useCallback(() => positionReadyRef.current, []);

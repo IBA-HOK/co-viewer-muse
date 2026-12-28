@@ -101,6 +101,21 @@ const SEEK_RECOVERY_MAX_WAIT_MS = 8000;
 const SEEK_RECOVERY_TTL_MS = 120000;
 
 /**
+ * The IFrame API has no seek event: a user dragging the native seek bar
+ * (controls: 1) only produces position jumps and possibly BUFFERING/PLAYING (or
+ * PAUSED while paused). Sample `getCurrentTime()` and compare it with the last
+ * observed position — never with wall-clock extrapolation, because a buffering
+ * stall also freezes `getCurrentTime()` and must not be mistaken for a seek.
+ */
+const SEEK_SAMPLE_INTERVAL_MS = 200;
+/** A forward jump larger than elapsed sample time + this margin is a seek. */
+const SEEK_JUMP_FORWARD_MARGIN_SEC = 1.0;
+/** Normal playback never moves the playhead backwards by this much. */
+const SEEK_JUMP_BACKWARD_SEC = 1.0;
+/** Window in which BUFFERING->PLAYING/PAUSED after a seek is its settling tail. */
+const USER_SEEK_STATE_ECHO_MS = 1500;
+
+/**
  * YouTube IFrame Player API wrapper. Exposes a PlayerController and reports
  * genuine local play/pause transitions (for broadcast) while suppressing echoes
  * caused by remote commands via isRemoteSyncingRef.
@@ -154,6 +169,14 @@ export function useYouTubePlayer(
   const loadedVideoAtRef = useRef(0);
   /** Position reported by the player when onError fired, used for recovery. */
   const errorTimeRef = useRef(0);
+  /** Last sampled playhead for native seek detection. */
+  const lastPositionSampleRef = useRef<{ time: number; at: number } | null>(null);
+  /** Timestamp of the last programmatic `seekTo` (`applySeek`) or its jump. */
+  const programmaticSeekAtRef = useRef(0);
+  /** True from `applySeek` until its position jump is observed once. */
+  const pendingProgrammaticJumpRef = useRef(false);
+  /** Timestamp of the last user-originated seek jump. */
+  const lastUserSeekAtRef = useRef(0);
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -175,6 +198,8 @@ export function useYouTubePlayer(
     const YT = window.YT;
     const wasPlaying = YT != null && stateRef.current === YT.PlayerState.PLAYING;
     seekStartedAtRef.current = Date.now();
+    programmaticSeekAtRef.current = seekStartedAtRef.current;
+    pendingProgrammaticJumpRef.current = true;
     seekRecoveringRef.current = wasPlaying;
     seekSawBufferingRef.current = false;
     clearSeekRecoveryTimer();
@@ -201,6 +226,58 @@ export function useYouTubePlayer(
       pendingSeekTimerRef.current = null;
     }
   }, []);
+
+  /**
+   * Compare `getCurrentTime()` against the previous sample to find seek jumps.
+   * The baseline always advances, so a suppressed programmatic jump is never
+   * re-detected after `isRemoteSyncingRef` clears.
+   */
+  const sampleSeekJump = useCallback(
+    (): { time: number; programmatic: boolean } | null => {
+      const player = playerRef.current;
+      if (!player || !playerReadyRef.current) return null;
+      if (typeof player.getCurrentTime !== 'function') return null;
+      const time = player.getCurrentTime();
+      if (typeof time !== 'number' || !Number.isFinite(time)) return null;
+      const now = Date.now();
+      const prev = lastPositionSampleRef.current;
+      lastPositionSampleRef.current = { time, at: now };
+      if (!prev) return null;
+      const elapsedSec = Math.max(0, (now - prev.at) / 1000);
+      const delta = time - prev.time;
+      if (
+        delta <= elapsedSec + SEEK_JUMP_FORWARD_MARGIN_SEC &&
+        delta >= -SEEK_JUMP_BACKWARD_SEC
+      ) {
+        return null;
+      }
+      const programmatic =
+        optsRef.current.isRemoteSyncingRef.current ||
+        pendingProgrammaticJumpRef.current;
+      // One programmatic seek produces one position jump: consume the flag so a
+      // user seek made right afterwards is never misclassified as programmatic.
+      pendingProgrammaticJumpRef.current = false;
+      if (programmatic) {
+        programmaticSeekAtRef.current = now;
+      } else {
+        lastUserSeekAtRef.current = now;
+      }
+      return { time, programmatic };
+    },
+    []
+  );
+
+  // Observe native seek-bar movements even when YouTube fires no state change
+  // (e.g. a seek inside the already-buffered range).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const jump = sampleSeekJump();
+      if (jump && !jump.programmatic) {
+        optsRef.current.onLocalEvent({ kind: 'SEEK', currentTime: jump.time });
+      }
+    }, SEEK_SAMPLE_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [sampleSeekJump]);
 
   useEffect(() => {
     let cancelled = false;
@@ -234,6 +311,7 @@ export function useYouTubePlayer(
             const YT = window.YT!;
             try {
               const state = e.data;
+              const prevState = stateRef.current;
               stateRef.current = state;
               if (state === YT.PlayerState.PLAYING) setError(null);
               const wasRecovering = seekRecoveringRef.current;
@@ -296,8 +374,36 @@ export function useYouTubePlayer(
                 }
               }
 
+              // A position jump accompanying a state change is a seek, not a
+              // user PLAY/PAUSE: emit SEEK (unless it is our own seek's echo)
+              // instead of reporting PLAY/PAUSE.
+              const jump = sampleSeekJump();
+              if (jump) {
+                if (!jump.programmatic) {
+                  optsRef.current.onLocalEvent({
+                    kind: 'SEEK',
+                    currentTime: jump.time,
+                  });
+                }
+                return;
+              }
+
               // Loop prevention: remote commands set the flag; ignore the resulting echo.
               if (optsRef.current.isRemoteSyncingRef.current) return;
+
+              // After a user seek detected between state events, the trailing
+              // BUFFERING->PLAYING / BUFFERING->PAUSED is the seek settling,
+              // not a new play/pause intent (a real pause from PLAYING still passes).
+              const now = Date.now();
+              const afterUserSeek =
+                lastUserSeekAtRef.current > 0 &&
+                now - lastUserSeekAtRef.current < USER_SEEK_STATE_ECHO_MS;
+              const afterProgrammaticSeek =
+                programmaticSeekAtRef.current > 0 &&
+                now - programmaticSeekAtRef.current < USER_SEEK_STATE_ECHO_MS;
+              const isSeekTailState =
+                prevState === YT.PlayerState.BUFFERING &&
+                (afterUserSeek || afterProgrammaticSeek);
 
               // The YT API may fire onStateChange with a bare iframe as target
               // during init/teardown — guard against a missing getCurrentTime.
@@ -308,9 +414,10 @@ export function useYouTubePlayer(
                 // The first PLAYING after a seek is the seek finishing, not a
                 // user pressing play. Broadcasting it would send this device's
                 // (lagging) position as a "live" play event.
-                if (wasRecovering) return;
+                if (wasRecovering || isSeekTailState) return;
                 optsRef.current.onLocalEvent({ kind: 'PLAY', currentTime: time });
               } else if (state === YT.PlayerState.PAUSED) {
+                if (isSeekTailState) return;
                 optsRef.current.onLocalEvent({ kind: 'PAUSE', currentTime: time });
               } else if (state === YT.PlayerState.ENDED) {
                 optsRef.current.onLocalEvent({ kind: 'END' });
@@ -361,7 +468,7 @@ export function useYouTubePlayer(
       playerRef.current?.destroy();
       playerRef.current = null;
     };
-  }, [applySeek, clearPendingSeek, clearSeekRecoveryTimer]);
+  }, [applySeek, clearPendingSeek, clearSeekRecoveryTimer, sampleSeekJump]);
 
   const loadMedia = useCallback((videoId: string, suggestedQuality?: YouTubePlaybackQuality | string) => {
     const player = playerRef.current;
@@ -379,6 +486,10 @@ export function useYouTubePlayer(
     setError(null);
     loadedVideoIdRef.current = videoId;
     loadedVideoAtRef.current = now;
+    lastPositionSampleRef.current = null;
+    lastUserSeekAtRef.current = 0;
+    pendingProgrammaticJumpRef.current = false;
+    programmaticSeekAtRef.current = 0;
     // A new video invalidates any position queued against the old one.
     clearPendingSeek();
     clearSeekRecoveryTimer();
@@ -419,6 +530,10 @@ export function useYouTubePlayer(
     const errorTime = errorTimeRef.current;
     loadedVideoIdRef.current = null;
     loadedVideoAtRef.current = 0;
+    lastPositionSampleRef.current = null;
+    lastUserSeekAtRef.current = 0;
+    pendingProgrammaticJumpRef.current = false;
+    programmaticSeekAtRef.current = 0;
     clearPendingSeek();
     clearSeekRecoveryTimer();
     seekRecoveringRef.current = false;

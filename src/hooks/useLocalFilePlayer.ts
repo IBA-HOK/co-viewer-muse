@@ -180,10 +180,13 @@ export function useLocalFilePlayer(
     if (!el) return;
 
     const emit = (event: LocalPlayerEvent) => {
+      // commandSuppressRef only suppresses play/pause echoes: an unrelated
+      // still-pending programmatic play must not swallow a user's seek.
+      const commandEcho = event.kind !== 'SEEK' && commandSuppressRef.current;
       if (
         optsRef.current.isRemoteSyncingRef.current ||
         loadSuppressRef.current ||
-        commandSuppressRef.current
+        commandEcho
       ) {
         return;
       }
